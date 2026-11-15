@@ -1,0 +1,101 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  Строки квеста «Снабжение» аддона gwd_quests (английский). Те же id, что в text\rus\st_gwd_quests_supply.xml: отката
+  на другой язык нет, строку, которой нет в текущем языке, игра покажет её id.
+  %s подставляет task:text(id, ...) скрипта gwd_quests_supply.script.
+-->
+<string_table>
+    <!-- Квестовый предмет [gwd_quests_supply_box]: имя и описание -->
+    <string id="st_gwd_quests_supply_box_name">
+        <text>Supply crate</text>
+    </string>
+    <string id="st_gwd_quests_supply_box_descr">
+        <text>Supplies for a garrison of the faction: ammo, medicine, food. Cargo of the "Supplies" task - it can't be used, sold or dropped. Bring the crate to the commander of the receiving squad.</text>
+    </string>
+
+    <!-- Задание в ПДА (поля title, descr, ready_descr описания задания в gwd_quests_supply.script) -->
+    <string id="st_gwd_quests_supply_name">
+        <text>Supplies</text>
+    </string>
+    <!-- %s - доставлено ящиков, %s - всего получателей -->
+    <string id="st_gwd_quests_supply_title">
+        <text>Supplies: %s of %s</text>
+    </string>
+    <!-- %s - оставшееся время -->
+    <string id="st_gwd_quests_supply_descr">
+        <text>Bring the supply crates to the commanders of the garrisons: walk up to a commander and stay close for a couple of seconds - he takes the crate himself. Time left: %s.</text>
+    </string>
+    <!-- %s - доставлено, %s - всего -->
+    <string id="st_gwd_quests_supply_ready_descr">
+        <text>Supplies delivered: %s of %s. Return to any trader of the faction for the reward.</text>
+    </string>
+    <!-- %s - доставлено, %s - всего -->
+    <string id="st_gwd_quests_supply_ready_descr_partial">
+        <text>Not everyone got the supplies: %s of %s - some squads were killed. The reward will be smaller. Return to any trader of the faction.</text>
+    </string>
+    <!-- %s - название смарта, %s - имя командира -->
+    <string id="st_gwd_quests_supply_obj">
+        <text>Garrison of "%s", commander %s</text>
+    </string>
+    <!-- %s - название смарта -->
+    <string id="st_gwd_quests_supply_obj_noname">
+        <text>Garrison of "%s"</text>
+    </string>
+    <!-- %s - название смарта -->
+    <string id="st_gwd_quests_supply_obj_lost">
+        <text>Garrison of "%s": the squad was killed, the crate is written off</text>
+    </string>
+    <!-- %s - название смарта -->
+    <string id="st_gwd_quests_supply_hint">
+        <text>Deliver supplies: garrison of "%s"</text>
+    </string>
+
+    <!-- Список смартов: place - одно название в кавычках, and - последний элемент списка -->
+    <string id="st_gwd_quests_supply_place">
+        <text>"%s"</text>
+    </string>
+
+    <!-- Диалоги (штатные dm_sim_ordered_task_* торговцев) -->
+    <!-- %s - смарты получателей, %s - число ящиков, %s - срок, %s - деньги
+         (addons.tasks.reward_text: «25000 RU»), %s - артефакт награды -->
+    <string id="st_gwd_quests_supply_job">
+        <text>Our garrisons at %s are running out of supplies. Take the crates - %s of them - and bring them to the commanders, one crate per squad. You have %s. I'll pay %s, and if every squad gets its crate, I'll add an artefact from the base stock: %s.</text>
+    </string>
+    <string id="st_gwd_quests_supply_refused">
+        <text>Hold on, there's nowhere to send them right now: the garrisons are on the move. Come back later.</text>
+    </string>
+    <string id="st_gwd_quests_supply_complete">
+        <text>The guys say thanks - now they'll hold out. Here, as we agreed.</text>
+    </string>
+    <string id="st_gwd_quests_supply_abandon_reason">
+        <text>I won't deliver your crates, find someone else.</text>
+    </string>
+    <string id="st_gwd_quests_supply_abandon_reply">
+        <text>Too bad. Give the crates back - we'll send them with someone else.</text>
+    </string>
+
+    <!-- Новости от имени задания (task:news) -->
+    <!-- %s - число ящиков, %s - смарты получателей -->
+    <string id="st_gwd_quests_supply_news_given">
+        <text>Supply crates received: %s. Bring them to the garrisons at %s.</text>
+    </string>
+    <!-- %s - смарт, %s - доставлено, %s - всего -->
+    <string id="st_gwd_quests_supply_news_delivered">
+        <text>Supplies delivered to the garrison of "%s": %s of %s.</text>
+    </string>
+    <!-- %s - смарт -->
+    <string id="st_gwd_quests_supply_news_lost">
+        <text>The garrison of "%s" was killed - its crate is written off.</text>
+    </string>
+    <string id="st_gwd_quests_supply_news_all_lost">
+        <text>All the receiving squads were killed - the supply run has failed.</text>
+    </string>
+
+    <!-- Окно настроек, вкладка gwd_quests -->
+    <string id="ui_mm_gwd_quests_supply_enabled">
+        <text>Offer the "Supplies" task</text>
+    </string>
+    <string id="ui_mm_gwd_quests_supply_enabled_hint">
+        <text>An example of a quest in an addon: a trader of the faction asks you to bring supply crates to the garrisons at two or three nearest bases. The crates are task items: they can't be used, sold or dropped. A task already given is not cancelled.</text>
+    </string>
+</string_table>

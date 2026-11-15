@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  Строки квеста «Медикаменты после атаки» аддона gwd_quests (английский). Те же id, что в
+  text\rus\st_gwd_quests_medicine.xml; комментарии к строкам - там.
+-->
+<string_table>
+    <string id="st_gwd_quests_medicine_name">
+        <text>Medicine After the Attack</text>
+    </string>
+    <string id="st_gwd_quests_medicine_title">
+        <text>Medicine for the base "%s"</text>
+    </string>
+    <string id="st_gwd_quests_medicine_descr">
+        <text>The base "%s" has fought off an attack (%s): many wounded, medicine is running out. Bring: %s. Hand it over to the medic or the trader of this base - he is marked on the PDA map. Time left: %s.</text>
+    </string>
+    <string id="st_gwd_quests_medicine_obj_medkits">
+        <text>Medkits (any)</text>
+    </string>
+    <string id="st_gwd_quests_medicine_obj_bandages">
+        <text>Bandages</text>
+    </string>
+    <string id="st_gwd_quests_medicine_need_medkits">
+        <text>medkits (any) x%s</text>
+    </string>
+    <string id="st_gwd_quests_medicine_need_bandages">
+        <text>bandages x%s</text>
+    </string>
+    <string id="st_gwd_quests_medicine_ready">
+        <text>The medicine is collected. Bring it to the medic or the trader of the base "%s". Reward: %s.</text>
+    </string>
+
+    <string id="st_gwd_quests_medicine_job">
+        <text>Did you see what happened here? %s raided the base, lots of wounded, and we are running out of medicine. Bring %s - you have %s. The guys won't forget it, and from me - %s.</text>
+    </string>
+    <string id="st_gwd_quests_medicine_refused">
+        <text>Wait, never mind - we have managed on our own. Come back later.</text>
+    </string>
+    <string id="st_gwd_quests_medicine_complete">
+        <text>Just in time! The wounded owe you. Here, as agreed.</text>
+    </string>
+    <string id="st_gwd_quests_medicine_turn_in_refuse">
+        <text>The medicine is needed at the base "%s" - take it there, to the medic or the trader.</text>
+    </string>
+    <string id="st_gwd_quests_medicine_abandon_reason">
+        <text>I can't get that much medicine, let's call it off.</text>
+    </string>
+    <string id="st_gwd_quests_medicine_abandon_reply">
+        <text>Too bad. We'll look elsewhere.</text>
+    </string>
+
+    <string id="st_gwd_quests_medicine_news_base_lost">
+        <text>The base "%s" is not ours any more - the medicine is not needed there.</text>
+    </string>
+    <string id="st_gwd_quests_medicine_news_no_target">
+        <text>There is no attacked base - the task is cancelled.</text>
+    </string>
+
+    <string id="ui_mm_gwd_quests_medicine_enabled">
+        <text>Offer the task "Medicine After the Attack"</text>
+    </string>
+    <string id="ui_mm_gwd_quests_medicine_enabled_hint">
+        <text>A sample quest in an addon: after a recent attack on a base of the faction of the player, the medic or the trader of that base asks to bring medkits and/or bandages. Reward: money and reputation. A task already given is not cancelled.</text>
+    </string>
+</string_table>

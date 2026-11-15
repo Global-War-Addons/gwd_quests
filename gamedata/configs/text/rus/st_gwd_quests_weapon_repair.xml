@@ -1,0 +1,110 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  Строки квеста «Починить оружие» аддона gwd_quests (русский). Общие строки аддона (вкладка настроек) - в
+  st_gwd_quests.xml, строки каждого квеста - в своём файле st_gwd_quests_<квест>.xml.
+  id начинаются с id аддона и квеста (st_gwd_quests_weapon_repair_*, ui_mm_gwd_quests_weapon_repair_*). Те же id должны
+  быть в text\eng\: отката на другой язык нет, без строки игра покажет её id.
+  %s подставляет task:text(id, ...) скрипта gwd_quests_weapon_repair.script (форматирование как у strformat). Название
+  оружия - из inv_name его секции (addons.tasks.item_name), награда - одной строкой (addons.tasks.reward_text). Своей
+  точки у срока и награды нет: точку ставит строка. Знак % после числа - «%%».
+-->
+<string_table>
+    <!-- Задание в ПДА (поля title, descr, ready_descr описания задания) -->
+    <!-- Название квеста: заголовок до выдачи (новости черновика) -->
+    <string id="st_gwd_quests_weapon_repair_name">
+        <text>Починить оружие</text>
+    </string>
+    <!-- Заголовок: %s - оружие выдавшего -->
+    <string id="st_gwd_quests_weapon_repair_title">
+        <text>Починить оружие: %s</text>
+    </string>
+    <!-- Описание: имя выдавшего, оружие, сколько осталось времени. Строку цели API дописывает под описанием само -->
+    <string id="st_gwd_quests_weapon_repair_descr">
+        <text>%s отдал вам своё оружие - «%s» - и просит вернуть его полностью исправным, в 100%% состоянии. Починить можно у механика (расходы на ремонт он возместит) или самому ремнаборами. Вернуть нужно именно этот ствол, отдать - только ему. Осталось времени: %s.</text>
+    </string>
+    <!-- Цель: оружие у игрока - оружие, состояние в процентах -->
+    <string id="st_gwd_quests_weapon_repair_obj_repair">
+        <text>Почините «%s»: состояние %s%% из 100%%</text>
+    </string>
+    <!-- Цель: оружие не у игрока - оружие, где оно (st_gwd_quests_weapon_repair_where_*) -->
+    <string id="st_gwd_quests_weapon_repair_obj_where">
+        <text>Заберите «%s»: оно %s</text>
+    </string>
+    <!-- Цель: объект оружия исчез (на долю секунды до провала «утеряно») -->
+    <string id="st_gwd_quests_weapon_repair_obj_gone">
+        <text>«%s» утеряно</text>
+    </string>
+    <!-- Подсказка метки на карте: оружие, где оно -->
+    <string id="st_gwd_quests_weapon_repair_hint">
+        <text>«%s»: %s</text>
+    </string>
+    <!-- Где оружие. %s - имя владельца инвентаря -->
+    <string id="st_gwd_quests_weapon_repair_where_ground">
+        <text>лежит на земле</text>
+    </string>
+    <string id="st_gwd_quests_weapon_repair_where_npc">
+        <text>у %s</text>
+    </string>
+    <string id="st_gwd_quests_weapon_repair_where_corpse">
+        <text>на теле %s</text>
+    </string>
+    <string id="st_gwd_quests_weapon_repair_where_stash">
+        <text>в тайнике</text>
+    </string>
+    <!-- Готово к сдаче: имя выдавшего, награда -->
+    <string id="st_gwd_quests_weapon_repair_ready">
+        <text>Оружие как новое. Отнесите его владельцу (%s) - он отмечен на карте. Расчёт: %s.</text>
+    </string>
+    <!-- Имя выдавшего или владельца, если его нет -->
+    <string id="st_gwd_quests_weapon_repair_npc">
+        <text>сталкер</text>
+    </string>
+    <!-- Диалог работ (offer_text, refuse_text, complete_text, abandon_*) -->
+    <!-- Предложение: оружие, срок, награда -->
+    <string id="st_gwd_quests_weapon_repair_job">
+        <text>Ствол у меня совсем разболтался - «%s» того и гляди заклинит. Возьми, сгоняй к механику, пусть приведёт в порядок, а я пока с запасным похожу. Расходы на ремонт верну, и за работу мастера доплачу. Можешь и сам ремнаборами подлатать, но тогда заплачу поменьше. Главное - верни как новый. Сроку - %s. За работу - %s.</text>
+    </string>
+    <!-- Отказ при «Берусь»: у НПС больше нет оружия, которое можно отдать -->
+    <string id="st_gwd_quests_weapon_repair_refused">
+        <text>Погоди, уже не надо - ствол сменил. Заходи потом.</text>
+    </string>
+    <!-- Сдача: последний ремонт до 100% сделал механик -->
+    <string id="st_gwd_quests_weapon_repair_complete_master">
+        <text>Ого, как новенький! Сразу видно - работа мастера. Держи, заслужил, и за ремонт тоже возмещаю.</text>
+    </string>
+    <!-- Сдача: до 100% довёл сам игрок (ремнаборами) -->
+    <string id="st_gwd_quests_weapon_repair_complete_self">
+        <text>Всё готово? Хорошо, спасибо. Держи за работу.</text>
+    </string>
+    <!-- Отказ от задания (только с оружием при себе - оно уходит владельцу) -->
+    <string id="st_gwd_quests_weapon_repair_abandon_reason">
+        <text>Не выйдет у меня с ремонтом. Забирай свой ствол.</text>
+    </string>
+    <string id="st_gwd_quests_weapon_repair_abandon_reply">
+        <text>Эх... Ладно, давай сюда, сам что-нибудь придумаю.</text>
+    </string>
+    <!-- Новости ПДА -->
+    <!-- Ремонт у механика засчитан: оружие, сколько заплачено, имя выдавшего -->
+    <string id="st_gwd_quests_weapon_repair_news_master">
+        <text>Механик починил «%s» за %s руб. %s возместит эти расходы при сдаче.</text>
+    </string>
+    <!-- Провал: объект оружия исчез. Оружие, имя выдавшего -->
+    <string id="st_gwd_quests_weapon_repair_news_lost">
+        <text>Оружие утеряно: «%s» пропало. %s вам этого не простит - другом он вас больше не считает.</text>
+    </string>
+    <!-- Провал: выдавший погиб или пропал. Имя, оружие -->
+    <string id="st_gwd_quests_weapon_repair_news_giver_dead">
+        <text>%s погиб или пропал - вернуть «%s» больше некому.</text>
+    </string>
+    <!-- Провал: срок вышел. Имя, оружие -->
+    <string id="st_gwd_quests_weapon_repair_news_time">
+        <text>Срок вышел - %s так и не дождался своего «%s».</text>
+    </string>
+    <!-- Окно настроек, вкладка gwd_quests. Подпись строки - ui_mm_<id опции>, подсказка - ui_mm_<id опции>_hint -->
+    <string id="ui_mm_gwd_quests_weapon_repair_enabled">
+        <text>Предлагать задание «Починить оружие»</text>
+    </string>
+    <string id="ui_mm_gwd_quests_weapon_repair_enabled_hint">
+        <text>Пример квеста в аддоне: сталкер своей или дружественной группировки (не механик и не лидер) отдаёт игроку своё оружие в плохом состоянии - починить и вернуть ему в 100% состоянии. У механика - расходы возмещаются и доплата за работу мастера, ремнаборами - оплата скромнее. Потеряете оружие - провал, и сталкер вам больше не друг. У одного сталкера - не чаще раза в 2 игровых дня. Уже выданное задание не отменяется.</text>
+    </string>
+</string_table>

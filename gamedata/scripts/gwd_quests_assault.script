@@ -1,0 +1,632 @@
+-- gwd_quests_assault - квест «Помощь в захвате» аддона gwd_quests (пример квестов в аддонах GlobalWar).
+--
+-- План: plans\addon_quests\plan.md, раздел 11 (журнал: квест «Помощь в захвате»). Справочник API:
+-- wiki\doc\addons\howto\quests.md (роль "commander", цель smarts + owner, spots, fail с тихим снятием, turn_in = false)
+-- и раздел «Задания (квесты)» в wiki\doc\addons\lua_api.md.
+--
+-- Что делает. Командир отряда своей или союзной группировки, который СЕЙЧАС идёт отбивать вражескую точку, в диалоге
+-- «Есть работа?» просит помочь её взять. Точка засчитывается, когда перешла к группировке отряда или к группировке
+-- игрока (и если её взял другой отряд группировки игрока). Награда приходит сразу, сдавать некому.
+--   - Кто выдаёт: правило givers - роль "commander" (командир своего отряда) группировки игрока или союзной ей
+--     (relation = "friend"), плюс check: не сюжетный НПС, живой, не раненый, не враг игроку лично, перерыв по нему и
+--     его отряду прошёл, а отряд годится (squad_target ниже). Нейтралов нет: точка достанется их группировке, игроку
+--     от этого пользы нет, а бой с её хозяином - ссора с ним ради чужих интересов.
+--   - Какой отряд годится: обычный отряд симуляции (без роли utils.squad_role - не торговцы, не лидер, не медики и
+--     прочий сервис; не сюжетный - sim_tables.ignore; не напарник игрока и не охотник; без своей цели скрипта
+--     scripted_target - не закреплён заданием), не в бою симуляции (sim_combat_manager) и в пути (current_action = 0).
+--   - Цель отряда: assigned_target_id (так её хранит sim_squad_scripted; при выходе к цели - current_target_id). Это
+--     должен быть смарт, не логово (sim_smart.isLair), с ИЗВЕСТНЫМ владельцем (sim_smart.get_smart_owner_state,
+--     known = true), и этот владелец - враг и группировки отряда, и группировки игрока. Пустой смарт без владельца,
+--     точка мутантов (владелец "monster" и др. is_squad_monster - стая на обычной точке), точка нейтралов игрока или
+--     союзника - не годятся.
+--   - Цели задания: одна цель smarts с owner-функцией (владелец - группировка отряда или игрока; засчитывает база,
+--     защёлка) и необязательная «защитники лично: n/N» (счётчик по событию npc_on_death_callback: убил игрок, боец
+--     группировки-хозяина точки, в KILL_RADIUS м от неё). Метки: на точке (red_location, главная) и на отряде
+--     (green_location, поле spots).
+--   - Провалы и снятие (проверка - fail, раз в 0.5-1 с; захват проверяется первым - точка взята в ту же секунду, когда
+--     отряд погиб, - засчитана):
+--       провал "squad_lost"      - отряд погиб (последний боец убит онлайн или исчез в бою симуляции без события);
+--       провал "taken_by_other"  - точку занял кто-то третий (не хозяин, не группировка отряда, не игрока; стая
+--                                  мутантов на опустевшей точке - не захват);
+--       провал "time"            - срок вышел (TIME: по расстоянию от отряда до точки при выдаче);
+--       снятие "retarget"        - отряд сменил цель и не вернулся к ней за RETARGET_GRACE игровых секунд. Цель
+--                                  отряда меняет симуляция (бой, приказ плагина войны, нет пути) - игрок тут не
+--                                  виноват, поэтому не провал. Пока отряд в бою симуляции, цель не сравнивается (его
+--                                  assigned_target_id - отряд-противник); снова та же точка - отсчёт сбрасывается;
+--       снятие "squad_gone"      - отряд снят с игры без гибели (упакован в гарнизон, удалён скриптом);
+--       снятие "relation"        - группировка отряда больше не своя и не союзная игроку (игрок сменил группировку,
+--                                  отношения испортились);
+--       снятие "point_gone"      - смарта-цели больше нет (снесённая база, построенная во время игры).
+--     Тихое снятие - второе значение "remove" у fail (итог cancelled, без новости «Задание провалено»); новость с
+--     причиной квест шлёт сам в on_cancel. Отказ - у выдавшего командира (или нового командира его отряда).
+--   - Награда (REWARD) - деньги: база 25000, другая точка 15000; убил лично REWARD.bonus_kills защитников - ещё
+--     REWARD.bonus. Для сравнения: «Захват ресурсных точек» - 30000 и патроны за две точки, взятые самим игроком,
+--     «Охота» - 10000 и аптечки за отряд. Здесь точка одна и с отрядом-помощником.
+--   - Лимиты: одно задание за раз (одно задание реестра); у одного командира и у одного отряда - не чаще раза в
+--     LIMITS.cooldown игровых секунд (от выдачи; сейв модуля); опция на вкладке аддона.
+--
+-- Крайние случаи:
+--   - выдано из кода (addons.tasks.give) без черновика - провал no_target;
+--   - сейв/лоад: данные выдачи в task.data (сохраняет база), история выдач по командирам и отрядам -
+--     m_data.gwd_quests_assault (время - utils.CTime_to_table; старше перерыва - выбрасывается при сохранении);
+--   - id объекта в истории и id отряда задания проверяются по имени объекта: id мог перейти другому объекту.
+--
+-- Что показывает (по порядку в файле):
+--   1. роль "commander" правила НПС и проверку состояния его отряда в check (цель симуляции, бой, путь);
+--   2. цель smarts с owner-функцией (несколько засчитывающих владельцев) и необязательную цель-счётчик;
+--   3. метку на отряде полем spots и срок-функцию по расстоянию;
+--   4. fail с тихим снятием (return причина, "remove") и новости по причине в on_fail / on_cancel;
+--   5. turn_in = false - награда сразу по выполнении, cancel = "giver";
+--   6. своё состояние модуля в сейве (перерыв по командирам и отрядам).
+--
+-- Логи - utils.debug (видны при запуске с -logs или -dbgdev), строки начинаются с [addon:gwd_quests] assault:.
+-- Весь текст для игрока - id строк из gamedata\configs\text\<язык>\st_gwd_quests_assault.xml.
+
+----------------------------------------------------------------------------------------------------------------------
+-- Имена и числа
+----------------------------------------------------------------------------------------------------------------------
+local ADDON_ID = "gwd_quests"
+
+-- Имя задания: id задания ПДА и ключ его записи в сейве (m_data.gw_tasks). Одно задание - одно за раз
+local TASK_ID = "gwd_quests_assault"
+
+-- Опция «предлагать квест» на вкладке gwd_quests: ключ "<вкладка>:<опция>", галочка - в axr_options.ltx
+local OPT_TAB = "gwd_quests"
+local OPT_ENABLED_ID = "gwd_quests_assault_enabled"
+local OPT_ENABLED = OPT_TAB .. ":" .. OPT_ENABLED_ID
+
+-- Лимиты: cooldown - игровых секунд от выдачи до нового предложения у того же командира и у того же отряда (12 часов)
+local LIMITS = {cooldown = 12 * 60 * 60}
+
+-- Срок по расстоянию (глобальная карта) от отряда до точки при выдаче: base + per_km за километр, не меньше min и не
+-- больше max, в игровых секундах. Отряд офлайн идёт по графу ~0.5-1 км за игровой час, плюс бой на точке
+local TIME = {base = 6 * 60 * 60, per_km = 3 * 60 * 60, min = 6 * 60 * 60, max = 36 * 60 * 60}
+
+-- Сколько игровых секунд отряд может идти не к точке, прежде чем задание снимется (15 игровых минут)
+local RETARGET_GRACE = 15 * 60
+
+-- Радиус (м) от центра точки, в котором убитый игроком боец группировки-хозяина считается защитником
+local KILL_RADIUS = 120
+
+-- Награда: base - точка-база (sim_smart.isBase), other - другая точка; bonus - премия за bonus_kills защитников
+local REWARD = {base = 25000, other = 15000, bonus = 10000, bonus_kills = 3}
+
+-- id целей: точка и защитники
+local OBJ_POINT = "point"
+local OBJ_KILLS = "kills"
+
+-- Иконка задания (configs\ui\textures_descr\ui_actor_newsmanager_icons.xml) и метки (configs\ui\map_spots.xml)
+local TASK_ICON = "ui_inGame2_Tri_tovarisha"
+local TARGET_SPOT = "red_location"
+local SQUAD_SPOT = "green_location"
+
+----------------------------------------------------------------------------------------------------------------------
+-- Состояние модуля (в сейве): кто и когда выдавал - командиры и отряды, история gwd_quests_common.new_history, ключ
+-- сейва m_data.gwd_quests_assault, записи старше LIMITS.cooldown в сейв не идут
+----------------------------------------------------------------------------------------------------------------------
+local history = gwd_quests_common.new_history("gwd_quests_assault", LIMITS.cooldown)
+
+local function log(fmt, ...)
+  utils.debug("[addon:" .. ADDON_ID .. "] assault: " .. fmt, ...)
+end
+
+-- Объект id в истории ещё тот же (id мог перейти другому объекту) и перерыв не прошёл
+local function on_cooldown(id)
+  return history:on_cooldown(id)
+end
+
+local function remember(id)
+  history:remember(id)
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- Тексты
+----------------------------------------------------------------------------------------------------------------------
+local faction_title = gwd_quests_common.faction_title
+
+local function smart_title(id)
+  return id and utils.smart_title_by_id(id) or ""
+end
+
+local level_title = gwd_quests_common.level_title
+
+local function money_text(n)
+  return addons.tasks.reward_text({money = n}, nil, {dot = false})
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- Отряд и его цель
+----------------------------------------------------------------------------------------------------------------------
+-- Отряд в бою симуляции: токен боя есть и не распущен. В бою assigned_target_id - отряд-противник, а не смарт
+local function in_sim_combat(squad)
+  local token = squad.sim_combat_manager
+  return token ~= nil and not token.disbanded
+end
+
+-- Смарт, к которому отряд идёт или на котором стоит по цели симуляции (assigned_target_id, иначе current_target_id), или
+-- nil - цели-смарта нет. В бою симуляции не спрашивать: цель там - противник
+local function squad_goal(squad)
+  local id = squad.assigned_target_id or squad.current_target_id
+  local se = id and alife_object(id)
+  return IsSmart(se) and id or nil
+end
+
+-- Отряд обычный, симуляции: не служебный и не лидер (роль utils.squad_role), не сюжетный, не напарник и не охотник, без
+-- цели скрипта (закрепление заданием, отряды режимов)
+local function plain_sim_squad(squad)
+  if utils.squad_role(squad) ~= nil then
+    return false
+  end
+  local ignore = sim_tables.ignore
+  if ignore and ignore[squad:section_name() or ""] then
+    return false
+  end
+  if axr_companions.companion_squads[squad.id] or gm_actor_hunter.hunters_squads[squad.id] then
+    return false
+  end
+  local scripted = squad.scripted_target
+  return scripted == nil or scripted == ""
+end
+
+-- Владелец точки - группировка людей: не пусто, не мутанты, не торговцы-бармены (gwd_quests_common.faction_owner)
+local faction_owner = gwd_quests_common.faction_owner
+
+-- Владелец точки - враг и группировки отряда, и группировки игрока (не пусто, не мутанты, известен)
+local function hostile_owner(owner, faction)
+  if not faction_owner(owner) or owner == faction then
+    return false
+  end
+  local actor_faction = utils.actor_base_faction()
+  return game_relations.is_factions_enemies(owner, faction) == true and owner ~= actor_faction and
+    game_relations.is_factions_enemies(owner, actor_faction) == true
+end
+
+-- Цель отряда для задания: id смарта и его владелец, или nil и причина (в лог). Отряд в пути, не в бою, цель - не логово,
+-- владелец известен и враждебен (hostile_owner)
+local function squad_target(squad)
+  if not IsSquad(squad) or squad.__gw_released or squad:npc_count() <= 0 then
+    return nil, "no squad"
+  end
+  if not plain_sim_squad(squad) then
+    return nil, "not a plain squad"
+  end
+  if in_sim_combat(squad) then
+    return nil, "in a sim combat"
+  end
+  if squad.current_action ~= 0 then
+    return nil, "not on its way"
+  end
+  -- smart_id отряда здесь не сравниваем: в пути он уже равен цели (sim_board.assign_squad_to_target_smart)
+  local id = squad_goal(squad)
+  if not id then
+    return nil, "no target smart"
+  end
+  if sim_smart.isLair(alife_object(id)) then
+    return nil, "a lair"
+  end
+  local owner, known = sim_smart.get_smart_owner_state(id)
+  if not known then
+    return nil, "the owner is unknown"
+  end
+  if not hostile_owner(owner, squad.player_id) then
+    return nil, "the owner is not an enemy: " .. tostring(owner)
+  end
+  return id, owner
+end
+
+-- Отряд задания: жив, тот же (имя объекта), в нём есть бойцы; иначе nil
+local function task_squad(data)
+  local se = data.squad_id and alife_object(data.squad_id)
+  if not (se and IsSquad(se)) or se.__gw_released or se:name() ~= data.squad_name or se:npc_count() <= 0 then
+    return nil
+  end
+  return se
+end
+
+-- Позиция серверного объекта на глобальной карте (смещения уровней sim_tables.level_offsets)
+local function global_pos(se)
+  local o = sim_tables.level_offsets[utils.game_vertex_level_id(se.m_game_vertex_id)] or {0, 0, 0}
+  local p = se.position
+  return p.x + o[1], p.y + o[2], p.z + o[3]
+end
+
+local function global_distance(a, b)
+  local ax, ay, az = global_pos(a)
+  local bx, by, bz = global_pos(b)
+  return math.sqrt((ax - bx) * (ax - bx) + (ay - by) * (ay - by) + (az - bz) * (az - bz))
+end
+
+-- Срок по расстоянию (метры) - см. TIME
+local function time_for(dist)
+  local t = TIME.base + TIME.per_km * (dist or 0) / 1000
+  return math.floor(math.max(TIME.min, math.min(TIME.max, t)))
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- НПС: кто может дать задание
+----------------------------------------------------------------------------------------------------------------------
+-- Командир сам по себе годится: не сюжетный, живой, не раненый, не враг игроку лично. Роль "commander" и отношение
+-- группировки ("friend") проверяет правило givers базы
+local function npc_eligible(npc)
+  return gwd_quests_common.npc_eligible(npc)
+end
+
+-- Этот командир может предложить сейчас: годится, перерыв по нему и по отряду прошёл, отряд идёт на вражескую точку
+local function npc_offers(npc)
+  if not npc_eligible(npc) then
+    return false
+  end
+  local squad = get_object_squad(npc)
+  if not squad or on_cooldown(npc:id()) or on_cooldown(squad.id) then
+    return false
+  end
+  return squad_target(squad) ~= nil
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- Черновик выдачи (task.data до выдачи; при выдаче он становится данными задания)
+----------------------------------------------------------------------------------------------------------------------
+-- Записать выдачу для командира: false - его отряд больше не идёт на вражескую точку.
+--   squad_id, squad_name - отряд (id и имя объекта); faction - группировка отряда; commander_id / commander_name -
+--   выдавший; target - точка; enemy - её хозяин при выдаче; level - уровень точки; base - точка-база; money - деньги
+--   за точку; dist - расстояние до точки (м, для срока); kills - защитники, убитые игроком
+local function prepare(task, npc)
+  local squad = get_object_squad(npc)
+  local target, owner = squad_target(squad)
+  if not target then
+    log("no draft for %s: %s", tostring(npc:id()), tostring(owner))
+    return false
+  end
+  local se_target = alife_object(target)
+  local data = task.data
+  data.squad_id = squad.id
+  data.squad_name = squad:name()
+  data.faction = squad.player_id
+  data.commander_id = npc:id()
+  data.commander_name = npc:character_name()
+  data.target = target
+  data.enemy = owner
+  data.level = utils.game_vertex_level_id(se_target.m_game_vertex_id)
+  data.base = sim_smart.isBase(se_target) and true or false
+  data.money = data.base and REWARD.base or REWARD.other
+  data.dist = math.floor(global_distance(squad, se_target))
+  data.kills = 0
+  return true
+end
+
+-- Черновик годится для этого командира: его отряд, та же точка и тот же хозяин (текст не прыгает при повторном вопросе)
+local function draft_ok(task, npc)
+  local data = task.data
+  local squad = get_object_squad(npc)
+  if not squad or data.squad_id ~= squad.id or data.commander_id ~= npc:id() then
+    return false
+  end
+  local target, owner = squad_target(squad)
+  return target ~= nil and target == data.target and owner == data.enemy
+end
+
+-- Черновик, который назвал этот командир (для «Берусь»): его отряд и он сам
+local function draft_named(task, npc)
+  local data = task.data
+  local squad = get_object_squad(npc)
+  return squad ~= nil and data.squad_id == squad.id and data.commander_id == npc:id() and data.target ~= nil
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- Проверки задания
+----------------------------------------------------------------------------------------------------------------------
+-- Владелец засчитывает точку: группировка отряда или группировка игрока (взял другой её отряд - тоже засчитано)
+local function owner_wins(task, owner)
+  return owner ~= nil and (owner == task.data.faction or owner == utils.actor_base_faction())
+end
+
+-- fail задания (раз в 0.5-1 с): причина провала; причина и "remove" - снять тихо; false - идёт дальше. Порядок важен:
+-- захват - первым (база засчитает точку в ту же проверку, сразу после fail)
+local function check(task)
+  local data = task.data
+  if not (data.target and data.squad_id) then
+    return "no_target"
+  end
+  if not alife_object(data.target) then
+    return "point_gone", "remove"
+  end
+  local owner, known = sim_smart.get_smart_owner_state(data.target)
+  if known and owner_wins(task, owner) then
+    return false
+  end
+  -- Третий - группировка людей: стая, забредшая на опустевшую точку, - не захват (как "none")
+  if known and faction_owner(owner) and owner ~= data.enemy then
+    return "taken_by_other"
+  end
+  local actor_faction = utils.actor_base_faction()
+  if data.faction ~= actor_faction and game_relations.is_factions_friends(data.faction, actor_faction) ~= true then
+    return "relation", "remove"
+  end
+  local squad = task_squad(data)
+  if not squad then
+    -- Нет события squad_on_remove - отряд погиб: последний боец убит онлайн (squad_on_npc_death) или снят в бою
+    -- симуляции (remove_npc события не шлёт). Событие без гибели (упаковка, удаление скриптом) - тихое снятие
+    if (data.squad_end or "died") == "died" then
+      return "squad_lost"
+    end
+    return "squad_gone", "remove"
+  end
+  if in_sim_combat(squad) or squad_goal(squad) == data.target then
+    data.off_since = nil
+    return false
+  end
+  if not data.off_since then
+    task:mark_time("off_since")
+    log("the squad %s goes to %s, not to %s: waiting %s s", tostring(data.squad_id), tostring(squad_goal(squad)),
+      tostring(data.target), RETARGET_GRACE)
+    return false
+  end
+  if (task:since("off_since") or 0) >= RETARGET_GRACE then
+    return "retarget", "remove"
+  end
+  return false
+end
+
+-- Убит защитник: убил игрок, боец группировки-хозяина (при выдаче), онлайн-НПС у точки на уровне игрока
+local function defender_killed(task, npc, who)
+  local data = task.data
+  if not (who and who:id() == 0 and npc and data.enemy) or character_community(npc) ~= data.enemy then
+    return false
+  end
+  local se_target = alife_object(data.target)
+  local sim = alife()
+  local se_actor = sim and sim:actor()
+  if not (se_target and se_actor) then
+    return false
+  end
+  if utils.game_vertex_level_id(se_target.m_game_vertex_id) ~= utils.game_vertex_level_id(se_actor.m_game_vertex_id) then
+    return false
+  end
+  return npc:position():distance_to_sqr(se_target.position) <= KILL_RADIUS * KILL_RADIUS
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- Описание задания. Функции def база зовёт защищённо: ошибка - строка в логе и безопасное значение
+----------------------------------------------------------------------------------------------------------------------
+local GIVERS = {role = "commander", relation = "friend", check = function(npc, task)
+  return npc_offers(npc)
+end}
+
+local TASK_DEF = {
+  -- Заголовок: до выдачи - название квеста, после - с точкой
+  title = function(task)
+    if task.data.target then
+      return task:text("st_gwd_quests_assault_title", smart_title(task.data.target))
+    end
+    return "st_gwd_quests_assault_name"
+  end,
+  descr = function(task)
+    local data = task.data
+    return task:text("st_gwd_quests_assault_descr", data.commander_name or "?", faction_title(data.faction),
+      smart_title(data.target), level_title(data.level), faction_title(data.enemy),
+      addons.tasks.format_time(task:time_left() or time_for(data.dist), {dot = false}))
+  end,
+  icon = TASK_ICON,
+
+  -- Предлагает командир своего или союзного отряда на марше к вражеской точке; сдавать некому (turn_in = false:
+  -- награда сразу), отказаться - у выдавшего (у отряда - и у его нового командира)
+  givers = GIVERS,
+  turn_in = false,
+  cancel = "giver",
+  abandon_reason = "st_gwd_quests_assault_abandon_reason",
+  abandon_reply = "st_gwd_quests_assault_abandon_reply",
+
+  available = function(task)
+    return addons.options.get(OPT_ENABLED) and true or false
+  end,
+
+  offer_text = function(task, npc)
+    if not (draft_ok(task, npc) or prepare(task, npc)) then
+      return nil
+    end
+    local data = task.data
+    return task:text("st_gwd_quests_assault_job", faction_title(data.enemy), smart_title(data.target),
+      level_title(data.level), money_text(data.money), REWARD.bonus_kills, money_text(REWARD.bonus),
+      addons.tasks.format_time(time_for(data.dist), {dot = false}))
+  end,
+
+  -- «Берусь»: только на условиях, которые НПС назвал (gwd_quests_common.accept_draft): названный черновик не годится -
+  -- отказ «обстановка изменилась», следующий разговор предложит новые условия; черновика нет - выбор сейчас, нет
+  -- выбора - свой отказ квеста
+  on_accept = function(task, npc)
+    return gwd_quests_common.accept_draft(task, npc, draft_named, draft_ok, prepare,
+      "st_gwd_quests_assault_refused")
+  end,
+
+  -- Выдано: командир и отряд - в историю (перерыв LIMITS.cooldown - от выдачи)
+  on_give = function(task)
+    local data = task.data
+    data.kills = data.kills or 0
+    remember(task:giver_id())
+    remember(data.squad_id)
+    log("given: squad %s [%s] of %s -> %s (owner %s, base %s), dist %s m, money %s, giver %s", tostring(data.squad_id),
+      tostring(data.squad_name), tostring(data.faction), tostring(data.target), tostring(data.enemy), tostring(data.base),
+      tostring(data.dist), tostring(data.money), tostring(task:giver_id()))
+  end,
+
+  -- Срок по расстоянию при выдаче (зовётся один раз, после on_give)
+  time_limit = function(task)
+    return time_for(task.data.dist)
+  end,
+
+  objectives = {
+    -- Точка: засчитывает база, когда её владелец - группировка отряда или игрока (owner-функция, защёлка)
+    {
+      id = OBJ_POINT,
+      text = function(task)
+        return task:text("st_gwd_quests_assault_obj_point", smart_title(task.data.target))
+      end,
+      smarts = function(task)
+        return task.data.target and {task.data.target} or {}
+      end,
+      owner = function(owner, id, task)
+        return owner_wins(task, owner)
+      end,
+      spot = TARGET_SPOT,
+      hint = function(task, id)
+        return task:text("st_gwd_quests_assault_point_hint", smart_title(id))
+      end
+    },
+    -- Защитники, убитые игроком: необязательная цель-счётчик (не держит выполнение), «n/N» в описании
+    {
+      id = OBJ_KILLS,
+      text = function(task)
+        return task:text("st_gwd_quests_assault_obj_kills", money_text(REWARD.bonus))
+      end,
+      count = REWARD.bonus_kills,
+      optional = true,
+      show_count = true
+    }
+  },
+
+  -- Метка на отряде (пока он жив): подсказка - командир и группировка
+  spots = {
+    {
+      target = function(task)
+        local squad = task_squad(task.data)
+        return squad and squad.id or nil
+      end,
+      type = SQUAD_SPOT,
+      hint = function(task, id)
+        return task:text("st_gwd_quests_assault_squad_hint", task.data.commander_name or "?",
+          faction_title(task.data.faction))
+      end
+    }
+  },
+
+  events = {
+    -- Защитник убит игроком у точки: +1 к цели и (на N-м) новость о премии
+    npc_on_death_callback = function(task, npc, who)
+      if not defender_killed(task, npc, who) then
+        return
+      end
+      local data = task.data
+      data.kills = (data.kills or 0) + 1
+      task:add_progress(OBJ_KILLS, 1)
+      log("defender killed by the actor: %s of %s", data.kills, REWARD.bonus_kills)
+      if data.kills == REWARD.bonus_kills then
+        task:news(task:text("st_gwd_quests_assault_news_bonus", REWARD.bonus_kills, money_text(REWARD.bonus)))
+      end
+    end,
+    -- Последний боец отряда убит (онлайн): отряд погиб
+    squad_on_npc_death = function(task, squad, npc, killer)
+      if squad and squad.id == task.data.squad_id and squad:npc_count() <= 0 then
+        task.data.squad_end = "died"
+      end
+    end,
+    -- Отряд снимают с игры: без бойцов - погиб (офлайн-бой), упакован в гарнизон или удалён скриптом - снятие
+    squad_on_remove = function(task, squad)
+      if not (squad and squad.id == task.data.squad_id) then
+        return
+      end
+      local why = "removed"
+      if squad:npc_count() <= 0 then
+        why = "died"
+      elseif utils.squad_removed_by_packing() then
+        why = "packed"
+      end
+      task.data.squad_end = why
+      log("the squad %s is removed: %s", tostring(squad.id), why)
+    end,
+    -- Смена владельца точки (плагин gw_eoc): проверить задание сразу, а не через 0.5-1 с
+    gw_eoc_smart_owner_changed = function(task, smart_id, old_owner, new_owner)
+      if smart_id == task.data.target then
+        task:refresh()
+      end
+    end
+  },
+
+  fail = check,
+  on_fail = function(task, reason)
+    local data = task.data
+    log("failed: %s, kills %s", tostring(reason), tostring(data.kills))
+    if reason == "squad_lost" then
+      task:news(task:text("st_gwd_quests_assault_news_squad_lost", smart_title(data.target)))
+    elseif reason == "taken_by_other" then
+      local owner = sim_smart.get_smart_owner(data.target)
+      task:news(task:text("st_gwd_quests_assault_news_taken", smart_title(data.target), faction_title(owner)))
+    end
+  end,
+
+  -- Тихое снятие (npc = nil): причина - в info().fail_reason. Отказ у командира (npc есть) - без новости
+  on_cancel = function(task, npc)
+    if npc then
+      return
+    end
+    local info = task:info()
+    local reason = info and info.fail_reason
+    local data = task.data
+    log("removed: %s", tostring(reason))
+    if reason == "retarget" then
+      task:news(task:text("st_gwd_quests_assault_news_retarget", smart_title(data.target)))
+    elseif reason == "squad_gone" then
+      task:news(task:text("st_gwd_quests_assault_news_squad_gone", smart_title(data.target)))
+    elseif reason == "relation" then
+      task:news(task:text("st_gwd_quests_assault_news_relation", faction_title(data.faction)))
+    elseif reason == "point_gone" then
+      task:news("st_gwd_quests_assault_news_point_gone")
+    end
+  end,
+
+  -- Награда сразу по захвату: деньги за точку и премия за защитников. Новость о деньгах база пошлёт сама
+  reward = {
+    money = function(task)
+      local data = task.data
+      local bonus = (data.kills or 0) >= REWARD.bonus_kills and REWARD.bonus or 0
+      return (data.money or REWARD.other) + bonus
+    end
+  },
+  on_reward = function(task, given_reward)
+    log("reward: money %s, kills %s", tostring(given_reward.money), tostring(task.data.kills))
+  end,
+
+  -- Повторяемое; после провала и отмены - тоже. Перерыв - по командиру и отряду (LIMITS.cooldown)
+  repeatable = true,
+  retry = true
+}
+
+----------------------------------------------------------------------------------------------------------------------
+-- Сейв: история выдач по командирам и отрядам
+----------------------------------------------------------------------------------------------------------------------
+local function on_save_state(m_data)
+  history:save(m_data)
+end
+
+local function on_load_state(m_data)
+  history:load(m_data)
+end
+
+-- Объекты, пропущенные при загрузке (их аддон выключен): их id свободны - записи по ним больше не наши
+local function on_save_objects_skipped(skipped)
+  history:skipped(skipped)
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- Регистрация
+----------------------------------------------------------------------------------------------------------------------
+-- Регистрация - в on_load (через register точки входа): при загрузке сейва задание ПДА создаётся раньше on_game_start
+function register(ctx)
+  log("register: version %s", ctx.version)
+
+  -- Опция: подпись - строка ui_mm_<id опции>, подсказка - ui_mm_<id опции>_hint (st_gwd_quests_assault.xml)
+  addons.options.register(OPT_TAB, {id = OPT_ENABLED_ID, typ = "check", default = true})
+
+  if not addons.register_task then
+    utils.warn("[addon:%s] assault: addons.register_task is missing: update the game", ADDON_ID)
+    return
+  end
+  addons.register_task(TASK_ID, TASK_DEF)
+end
+
+-- Движок зовёт on_game_start у всех модулей аддона до загрузки сейва: подписки успевают к load_state
+function on_game_start()
+  history:clear()
+  RegisterScriptCallback("save_state", on_save_state)
+  RegisterScriptCallback("load_state", on_load_state)
+  RegisterScriptCallback("on_save_objects_skipped", on_save_objects_skipped)
+end

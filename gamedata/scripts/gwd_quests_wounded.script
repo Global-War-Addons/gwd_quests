@@ -1,0 +1,1047 @@
+-- gwd_quests_wounded - квест «Раненый на точке» аддона gwd_quests (пример квестов в аддонах GlobalWar).
+--
+-- План: plans\addon_quests\plan.md, раздел 11 (журнал: квест №4 «Раненый на точке»). Справочник API:
+-- wiki\doc\addons\howto\quests.md (общий диалог работ, роль "regular", сдача "giver", spawn_squad / send_squad, цель с
+-- done, события шины в поле events) и раздел «Задания (квесты)» в wiki\doc\addons\lua_api.md.
+--
+-- Что видит игрок:
+--   1. Рядовой сталкер своей или дружественной группировки в диалоге «Есть работа?» говорит, что у него пропал
+--      товарищ: ушёл к соседней точке и не вернулся. Называет точку, локацию, срок и оплату.
+--   2. «Берусь» - на этой точке появляется раненый товарищ (отряд из одного бойца группировки выдавшего), на нём
+--      метка. Раненый лежит и просит помощи (штатная схема раненого xr_wounded), сам не встаёт и не умирает.
+--   3. Цель - отдать раненому аптечку: штатный диалог раненого «Держи аптечку» (dm_wounded_medkit ->
+--      dialogs.transfer_medkit). Раненый встаёт и идёт на ближайшую базу своей группировки, задание готово к сдаче.
+--   4. Сдать - тому, кто выдал (turn_in = "giver"): деньги и небольшой предмет «от товарища».
+--   5. Иногда (MUTANT_CHANCE процентов выдач, только если спавн мутантов включён в настройках игры) у раненого
+--      появляются мутанты - когда игрок подходит. Оплата за такой вариант выше (REWARD.mutants). В предложении о
+--      мутантах ни слова: выдавший о них не знает.
+--
+-- Кто выдаёт (GIVERS). Роль "regular" (НПС без роли utils.npc_faction_role: не торговец, не лидер, не медик и не
+-- другой сервисный НПС) и relation = "friend" - группировка игрока или дружественная ей. Почему не "not_enemy", как у
+-- «Принадлежностей к оружию»: раненый - товарищ выдавшего, его группировки; игроку нужно с ним говорить (враждебный
+-- раненый с игроком не разговаривает), а нейтралу игрок не обязан помогать - просить его вытаскивать своих логично
+-- только союзника. Плюс check: не сюжетный НПС, живой, не раненый сам, не зомбированный и не торговец-бармен (группировки
+-- zombied / trader), не напарник игрока, не враг игроку лично, у его группировки есть секция отряда и рядом есть
+-- точка для раненого. Диалог работ - штатный dm_sim_ordered_task_dialog у НПС симуляции, иначе общий диалог базы.
+--
+-- Точка (candidates). Смарт - не база (там свои вылечили бы сами, а база врага - не «соседняя точка»), не логово
+-- мутантов, не смарт, чей известный владелец - враг группировки раненого:
+--   пояс 0 - локация игрока, от POINT.min до POINT.max метров от игрока - обычный случай, случайная из подходящих;
+--   пояс 1 - соседние локации, не дальше POINT.neighbour_max по глобальной карте - случайная из POINT.choices
+--            ближайших (на своей локации точки нет).
+-- Пояс задаёт срок (TIME_LIMIT) и оплату (REWARD.money). Точки нет - задание не предлагается.
+--
+-- Раненый. Отряд из одного бойца: task:spawn_squad секции отряда группировки выдавшего (sim_squad.get_spawn_section_name -
+-- те же секции, что спавнит игра), лишние бойцы снимаются squad:remove_npc сразу при создании (они ещё офлайн).
+-- Отряд стоит на точке (закрепление базы), уборка - cleanup = "end": не помогли - по концу задания он удаляется (онлайн -
+-- когда уйдёт в офлайн, не на глазах игрока). Раненым его делает здоровье: схема xr_wounded кладёт бойца, когда
+-- здоровье не выше 20% (hp_state "20|wounded_heavy..."), - квест ставит WOUND.hp. Защита (hold_wounded), пока игрок не
+-- помог, - и неуязвимость, и удержание здоровья, и две штатные лазейки схемы:
+--   - npc:invulnerable(true) - хиты не проходят (CCustomMonster::Hit): ни мутант, ни враг, ни шальная граната игрока
+--     его не добьют. Удержания здоровья одного мало: укус или очередь убивают за один кадр между опросами;
+--   - удержание здоровья в полосе WOUND.min..WOUND.max: не умирает от старых ран (кровотечение) и не встаёт от
+--     медленной регенерации. Неуязвимости одной мало: здоровье меняют и не хиты;
+--   - wounded.autoheal = false и сброс begin_wounded: штатная схема через 90 с лёжки сама «съедает» аптечку и встаёт;
+--   - wounded.not_for_help = true: НПС-соседи (xr_help_wounded) не лечат его вместо игрока.
+-- Неуязвимость и поля схемы в сейв не пишутся (а схема при смене логики перечитывает autoheal / not_for_help) - квест
+-- ставит их снова на каждом опросе (раз в UPDATE_PERIOD) и сразу при выходе раненого в онлайн (событие npc_on_net_spawn).
+-- Офлайн защиты нет: раненого может добить враждебный отряд симуляции в офлайн-бою - это честный провал.
+--
+-- Помощь (события npc_on_item_take и actor_on_item_drop). Штатный диалог раненого (dialogs.transfer_medkit) передаёт
+-- ему аптечку игрока (medkit, medkit_army или medkit_scientic): db.actor:transfer_item - движок сначала шлёт
+-- actor_on_item_drop(предмет) (аптечка ушла из инвентаря игрока), затем npc_on_item_take(npc, тот же предмет).
+-- Засчитывается только аптечка, полученная ИМЕННО этим НПС (id раненого из task.data) и только что ушедшая от игрока
+-- (её id пришёл в actor_on_item_drop не раньше MEDKIT_DROP_TTL мс назад). Почему не одно npc_on_item_take: движок шлёт
+-- его и за собственный инвентарь НПС при каждом выходе в онлайн (GE_OWNERSHIP_TAKE вещей отряда-новичка, в том числе
+-- его аптечки) - раненый «вылечивался» сам, как только игрок подходил на радиус онлайна, задание сразу становилось
+-- «готово», и метка ПДА уходила на выдавшего (лог 2026-11-13: «got [medkit]» сразу за npc_on_net_spawn раненого).
+-- НПС-соседи дают раненым medkit_script - она не в списке, и not_for_help их к нему всё равно не подпускает; сам
+-- раненый ничего не подбирает (лежит, торговля закрыта).
+-- После помощи квест ставит здоровье 1: аптечку штатная схема «съедает» на своём апдейте, а событие может прийти
+-- раньше или позже - так раненый встаёт при любом порядке (если удержание успело вернуть здоровье вниз - тоже).
+--
+-- После помощи (on_helped, update_home): раненый - больше не объект уборки (task:track с cleanup = false: снятие или
+-- провал задания его не удалят) и идёт на ближайшую базу своей группировки (по глобальной карте от точки, локация точки
+-- и соседние; нет - на смарт отряда выдавшего на момент выдачи) - task:send_squad. Дошёл - отпускается в симуляцию
+-- (send_squad(id, nil)) с целью симуляции на этой базе (sim_squad.set_target): дальше это обычный отряд. Задание
+-- кончилось раньше, чем он дошёл (сдача) - база отпускает отряд без цели, и квест на следующем кадре ставит ту же цель
+-- симуляции (pending_home). Неуязвимость после помощи держится, только пока рядом живые мутанты.
+--
+-- Почему сдача выдавшему (turn_in = "giver"), а не конец сразу. Поручение - от товарища: он и платит, и узнаёт, что его
+-- друг жив. Пока игрок возвращается, раненый идёт к своим - у отряда есть время дойти. Как у «Принадлежностей к оружию»:
+-- рядовой НПС, сдать только ему. Срок идёт до «готово» (помог - дальше не торопит).
+--
+-- Мутанты (update_mutants). Решаются при выдаче: бросок MUTANT_CHANCE, только если спавн мутантов включён
+-- (utils.mutants_enabled - mm_options enable_spawn_mutants, и опция уровня enable_spawn_mutants_on_<уровень>, как у
+-- sim_brain). Выключен - мутантов нет вовсе и людей-врагов вместо них тоже: игрок выключил мутантов, а засада людей - это
+-- другой квест («Посылка»); вариант просто не выпадает, оплата обычная. Секция - одна из MUTANT_SQUADS (нет в игре -
+-- пропускается), task:spawn_squad на точке раненого, cleanup = "end". Почему мутанты не съедят раненого:
+--   - появляются не при выдаче, а когда раненый онлайн и игрок не ближе MUTANT_SPAWN_MIN метров (не на глазах) и не
+--     дальше MUTANT_SPAWN_SHARE от радиуса онлайна (alife():switch_distance()): бой мутантов с раненым идёт только
+--     онлайн, где раненый неуязвим;
+--   - игрок ушёл от мутантов дальше MUTANT_LEAVE_SHARE радиуса онлайна - мутанты удаляются, пока все ещё онлайн
+--     (офлайн-бой отрядов на одной точке убил бы раненого); вернулся, а раненый ещё не спасён - появляются снова;
+--   - появились - красная метка на отряде и новость; надбавка - если мутанты появлялись хоть раз.
+--
+-- Провал: раненый погиб или пропал до помощи (fail -> "wounded_dead", новость); выдавший погиб или пропал -
+-- fail_if.giver_dead = "fail" (провал "giver_dead": в ПДА задание проваленное, новость базы «Задание провалено» и своя -
+-- поручение было от него, отчитаться и получить расчёт не у кого; так и после «готово», до сдачи); срок вышел - провал
+-- "time" (новость базы и своя). Отмена - у выдавшего (cancel = "giver"). Любой конец - on_end: снять неуязвимость,
+-- раненого (не спасённого) и мутантов база убирает сама (cleanup = "end"), спасённый идёт на свою базу.
+--
+-- Лимиты (LIMITS): одно задание одновременно (один id задания - база не предлагает взятое); у одного НПС - не чаще раза
+-- в LIMITS.npc_cooldown игровых секунд от выдачи (своё состояние модуля в сейве, как у «Принадлежностей к оружию»);
+-- после любого исхода - пауза LIMITS.cooldown для всех. Опция включения - на вкладке gwd_quests.
+--
+-- Награда (REWARD): деньги по поясу (6000 / 9000), с мутантами +6000, и всегда один небольшой предмет-благодарность
+-- (REWARD.gifts, выбирается в черновике и называется в предложении). Для сравнения: «Посылка» - 8000-16000 (+8000 за
+-- засаду), «Охота» - 10000 и три аптечки, «Принадлежности к оружию» - 3000-15000. Аптечку игрок отдаёт свою - оплата её
+-- перекрывает.
+--
+-- Крайние случаи:
+--   - выдано кодом без черновика - точка выбирается в on_give; нет точки, секции или свободных id - выдача отменяется;
+--   - между предложением и «Берусь» точка стала негодной - отказ «обстановка изменилась»
+--     (gwd_quests_common.accept_draft), следующий разговор предложит новую точку;
+--   - сейв/лоад: всё о выдаче - в task.data и в записи задания базы (раненый, мутанты, «помог», «дошёл»), история НПС -
+--     m_data.gwd_quests_wounded (свои save_state / load_state; время - utils.CTime_to_table);
+--   - id раненого и мутантов проверяется по имени объекта: id мог перейти другому объекту.
+--
+-- Что показывает (по порядку в файле):
+--   1. роль "regular" + relation = "friend", сдачу и отмену у выдавшего ("giver");
+--   2. task:spawn_squad с уборкой и обрезкой отряда до одного бойца, task:track(id, {cleanup = false}) - объект больше
+--      не убирается, task:send_squad на базу и отпуск в симуляцию;
+--   3. цель с done (флаг в task.data) и метка на объекте цели, засчитывание по событию шины в поле events;
+--   4. опцию игры (спавн мутантов) как условие варианта, spots - функцию (метка на мутантах), time_limit - функцию;
+--   5. своё состояние модуля в сейве (save_state / load_state / on_save_objects_skipped) и действие после конца задания.
+--
+-- Логи - utils.debug (видны при запуске с -logs или -dbgdev), строки начинаются с [addon:gwd_quests] wounded:.
+-- Весь текст для игрока - id строк из gamedata\configs\text\<язык>\st_gwd_quests_wounded.xml.
+
+----------------------------------------------------------------------------------------------------------------------
+-- Имена и числа. Всё, что настраивается, - здесь.
+----------------------------------------------------------------------------------------------------------------------
+local ADDON_ID = "gwd_quests"
+
+-- Имя задания: id задания ПДА и ключ его записи в сейве (m_data.gw_tasks)
+local TASK_ID = "gwd_quests_wounded"
+
+-- Опция «предлагать квест» на вкладке gwd_quests: ключ "<вкладка>:<опция>", галочка - в axr_options.ltx
+local OPT_TAB = "gwd_quests"
+local OPT_ENABLED_ID = "gwd_quests_wounded_enabled"
+local OPT_ENABLED = OPT_TAB .. ":" .. OPT_ENABLED_ID
+
+local HOUR = 60 * 60
+local DAY = 24 * HOUR
+
+-- Точка раненого, метры: пояс 0 - от min до max от игрока; пояс 1 - соседние локации не дальше neighbour_max по
+-- глобальной карте, из choices ближайших
+local POINT = {min = 150, max = 800, neighbour_max = 1500, choices = 3}
+
+-- Срок по поясу точки, игровые секунды (идёт до «готово»)
+local TIME_LIMIT = {[0] = 12 * HOUR, [1] = DAY}
+
+-- Награда: деньги по поясу, надбавка за мутантов; gifts - предмет-благодарность (один, случайный из тех, что есть в игре)
+local REWARD = {money = {[0] = 6000, [1] = 9000}, mutants = 6000,
+  gifts = {"vodka", "energy_drink", "conserva", "bandage", "antirad"}}
+
+-- Лимиты, игровые секунды: npc_cooldown - от выдачи до нового предложения у того же НПС (сутки); cooldown - пауза после
+-- любого исхода для всех НПС (4 часа: раненые не идут подряд)
+local LIMITS = {npc_cooldown = DAY, cooldown = 4 * HOUR}
+
+-- Здоровье раненого (0..1): hp - что ставит квест; min..max - полоса удержания (схема xr_wounded кладёт бойца при
+-- здоровье не выше 0.2). healed - здоровье после помощи
+local WOUND = {hp = 0.1, min = 0.05, max = 0.15, healed = 1}
+
+-- Аптечки, которые игрок отдаёт раненому в штатном диалоге (dialogs.actor_have_medkit / transfer_medkit)
+local MEDKITS = {medkit = true, medkit_army = true, medkit_scientic = true}
+
+-- Сколько (мс реального времени) аптечка, ушедшая от игрока (actor_on_item_drop), считается «отданной»:
+-- dialogs.transfer_medkit шлёт оба события подряд (продажа у игрока, покупка у НПС), запас - на кадры между ними
+local MEDKIT_DROP_TTL = 5000
+
+-- Мутанты: шанс на выдачу (проценты); секции отрядов (нет в игре - пропускается); появление - игрок не ближе
+-- MUTANT_SPAWN_MIN метров к раненому и не дальше MUTANT_SPAWN_SHARE радиуса онлайна; удаление - игрок дальше
+-- MUTANT_LEAVE_SHARE радиуса онлайна (alife():switch_distance())
+local MUTANT_CHANCE = 30
+local MUTANT_SQUADS = {"simulation_dog", "simulation_flesh", "simulation_snork", "simulation_boar"}
+local MUTANT_SPAWN_MIN = 80
+local MUTANT_SPAWN_SHARE = 0.8
+local MUTANT_LEAVE_SHARE = 0.9
+local MUTANT_SPOT = "red_location"
+
+-- «Дошёл до базы»: отряд не дальше стольких метров от её центра (или приписан к ней)
+local HOME_RADIUS = 40
+
+-- Как часто (мс реального времени) опрашивать раненого, мутантов и дорогу домой
+local UPDATE_PERIOD = 1000
+
+-- Сколько (мс) правило НПС помнит ответ «точка есть» для локации игрока: поиск обходит смарты уровня
+local CHECK_TTL = 5000
+
+-- Иконка задания в ПДА и в новостях квеста (configs\ui\textures_descr)
+local TASK_ICON = "ui_inGame2_Ischeznovenie_stalkerov"
+
+
+----------------------------------------------------------------------------------------------------------------------
+-- Состояние модуля. history - кто и когда выдавал (gwd_quests_common.new_history по id НПС, ключ сейва
+-- m_data.gwd_quests_wounded, записи старше LIMITS.npc_cooldown в сейв не идут). pending_home[id отряда] = {name, home} -
+-- цель симуляции спасённому, которого база отпустила по концу задания (на следующем кадре; не в сейве).
+-- actor_drops[id предмета] = time_global() - аптечки, только что ушедшие из инвентаря игрока (actor_on_item_drop; не в
+-- сейве: передача в диалоге - доли секунды)
+----------------------------------------------------------------------------------------------------------------------
+local history = gwd_quests_common.new_history("gwd_quests_wounded", LIMITS.npc_cooldown)
+local pending_home = {}
+local point_cache = nil
+local actor_drops = {}
+
+local function log(fmt, ...)
+  utils.debug("[addon:" .. ADDON_ID .. "] wounded: " .. fmt, ...)
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 1. Помощники
+----------------------------------------------------------------------------------------------------------------------
+-- Общие помощники аддона (gwd_quests_common): уровень серверного объекта, позиция и уровень игрока, названия локации
+-- и точки, владелец смарта и известен ли он (nil, false - плагин gw_eoc не ответил)
+local level_of = gwd_quests_common.level_of
+local actor_place = gwd_quests_common.actor_place
+local level_title = gwd_quests_common.level_title
+local smart_title = gwd_quests_common.base_title
+local smart_owner = gwd_quests_common.base_owner
+
+-- Позиция на глобальной карте: x, z или nil (смещения уровня нет)
+local function global_xz(pos, level_id)
+  local off = level_id and sim_tables.level_offsets[level_id]
+  if not (off and pos) then
+    return nil
+  end
+  return pos.x + off[1], pos.z + off[3]
+end
+
+local function dist_xz(ax, az, bx, bz)
+  local dx, dz = ax - bx, az - bz
+  return math.sqrt(dx * dx + dz * dz)
+end
+
+-- Смарт отряда НПС (выдавшего): к которому приписан или куда идёт; nil - нет
+local function npc_smart(npc)
+  local squad = npc and get_object_squad(npc)
+  return squad and (squad.smart_id or squad.assigned_target_id) or nil
+end
+
+-- Онлайн-объект НПС по id, если это тот же объект (имя совпало); nil - офлайн или id чужой
+local function online_npc(id, name)
+  local st = id and db.storage[id]
+  local npc = st and st.object
+  if npc and (name == nil or npc:name() == name) then
+    return npc
+  end
+  return nil
+end
+
+-- Секция отряда группировки - как спавнит игра; нет в игре - новички группировки; нет и их - nil
+local function squad_section(faction)
+  local ini = system_ini()
+  local section = faction and sim_squad.get_spawn_section_name(faction)
+  if type(section) == "string" and ini:section_exist(section) then
+    return section
+  end
+  section = faction and (faction .. "_sim_squad_novice")
+  if section and ini:section_exist(section) then
+    return section
+  end
+  return nil
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 2. Точка раненого
+--
+-- task.data: smart - id смарта-точки; level - её локация; ring - пояс (0, 1); faction - группировка раненого (=
+-- выдавшего); giver_smart - смарт отряда выдавшего (запасная «база» раненому); npc_id, npc_name - выдавший; gift -
+-- предмет-благодарность; actor_level, picked_at - проверка черновика.
+----------------------------------------------------------------------------------------------------------------------
+local function point_ok(id, faction)
+  local se = alife_object(id)
+  if not (se and IsSmart(se)) then
+    return false
+  end
+  if sim_smart.isBase(se) then
+    return false
+  end
+  if sim_smart.isLair and sim_smart.isLair(se) then
+    return false
+  end
+  local owner, known = smart_owner(id)
+  if known and owner ~= nil and owner ~= faction and owner ~= "none" and
+    (owner == "monster" or game_relations.is_factions_enemies(owner, faction)) then
+    return false
+  end
+  return true
+end
+
+-- Точки первого непустого пояса: {{id, level, d}, ...} и номер пояса, или nil
+local function candidates(faction)
+  local pos, lvl = actor_place()
+  if not pos or not lvl or not faction or not sim_brain.initialized then
+    return nil
+  end
+  local out = {}
+  local min2, max2 = POINT.min * POINT.min, POINT.max * POINT.max
+  for _, id in ipairs(utils.level_smarts(lvl)) do
+    if point_ok(id, faction) then
+      local d2 = alife_object(id).position:distance_to_sqr(pos)
+      if d2 >= min2 and d2 <= max2 then
+        out[#out + 1] = {id = id, level = lvl, d = math.sqrt(d2)}
+      end
+    end
+  end
+  if #out > 0 then
+    return out, 0
+  end
+  local ax, az = global_xz(pos, lvl)
+  if not ax then
+    return nil
+  end
+  for _, n in ipairs(utils.level_neighbours(lvl)) do
+    for _, id in ipairs(utils.level_smarts(n)) do
+      if point_ok(id, faction) then
+        local x, z = global_xz(alife_object(id).position, n)
+        local d = x and dist_xz(ax, az, x, z)
+        if d and d <= POINT.neighbour_max then
+          out[#out + 1] = {id = id, level = n, d = d}
+        end
+      end
+    end
+  end
+  if #out == 0 then
+    return nil
+  end
+  table.sort(out, function(a, b)
+    return a.d < b.d or (a.d == b.d and a.id < b.id)
+  end)
+  for i = #out, POINT.choices + 1, -1 do
+    out[i] = nil
+  end
+  return out, 1
+end
+
+-- Есть ли точка для группировки сейчас (для правила НПС: ответ держится CHECK_TTL на локацию и группировку)
+local function has_point(faction)
+  local _, lvl = actor_place()
+  local now = time_global()
+  local c = point_cache
+  if c and c.level == lvl and c.faction == faction and now >= c.at and now - c.at < CHECK_TTL then
+    return c.ok
+  end
+  local ok = candidates(faction) ~= nil
+  point_cache = {level = lvl, faction = faction, at = now, ok = ok}
+  return ok
+end
+
+local function pick_gift()
+  local pool = {}
+  for _, section in ipairs(REWARD.gifts) do
+    if system_ini():section_exist(section) then
+      pool[#pool + 1] = section
+    end
+  end
+  return #pool > 0 and pool[math.random(1, #pool)] or nil
+end
+
+-- Черновик выдачи для НПС (npc - выдавший, nil - выдано кодом): точка, пояс, группировка, подарок. false - точки нет
+local function prepare(task, npc)
+  local data = task.data
+  local faction = npc and character_community(npc) or utils.actor_base_faction()
+  local list, ring = candidates(faction)
+  if not list then
+    data.smart = nil
+    log("not offered: no point for %s", tostring(faction))
+    return false
+  end
+  local c = list[math.random(1, #list)]
+  data.smart, data.level, data.ring = c.id, c.level, ring
+  data.faction = faction
+  data.npc_id = npc and npc:id() or nil
+  data.npc_name = npc and npc:character_name() or nil
+  data.giver_smart = npc_smart(npc)
+  data.gift = pick_gift()
+  local _, level_id = actor_place()
+  data.actor_level = level_id
+  data.picked_at = time_global()
+  return true
+end
+
+-- Черновик ещё годится: тот же НПС, этот разговор (gwd_quests_common.DRAFT_TTL), игрок на той же локации, точка всё ещё годится.
+-- at_accept - для «Берусь»: без срока DRAFT_TTL
+local function draft_ok(task, npc, at_accept)
+  local data = task.data
+  if not data.smart or data.npc_id ~= npc:id() then
+    return false
+  end
+  if not at_accept and not gwd_quests_common.draft_fresh(data) then
+    return false
+  end
+  local _, level_id = actor_place()
+  return data.actor_level == level_id and point_ok(data.smart, data.faction)
+end
+
+-- Для «Берусь»: тот же draft_ok, но без срока DRAFT_TTL - игрок мог читать реплику дольше минуты
+local function draft_ok_at_accept(task, npc)
+  return draft_ok(task, npc, true)
+end
+
+-- Черновик, который назвал этот НПС (для «Берусь»): его, точка выбрана
+local function draft_named(task, npc)
+  local data = task.data
+  return data.smart ~= nil and data.npc_id == npc:id()
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 3. НПС: кто может дать задание
+----------------------------------------------------------------------------------------------------------------------
+-- НПС сам по себе может дать задание: не сюжетный, живой, не раненый, не зомбированный и не торговец-бармен, не
+-- напарник игрока («пропал товарищ» - не от него), не враг игроку лично (gwd_quests_common.npc_eligible). Роль
+-- ("regular") и отношение группировки ("friend") проверяет правило базы
+local ELIGIBLE = {excluded = gwd_quests_common.EXCLUDED_FACTIONS, no_companions = true}
+
+local function npc_eligible(npc)
+  return gwd_quests_common.npc_eligible(npc, ELIGIBLE)
+end
+
+-- НПС предлагает задание сейчас: перерыв НПС прошёл, НПС годится, у группировки есть секция отряда, точка есть.
+-- Дешёвые проверки - раньше поиска точки
+local function npc_offers(npc)
+  if history:on_cooldown(npc:id()) then
+    return false
+  end
+  if not npc_eligible(npc) then
+    return false
+  end
+  local faction = character_community(npc)
+  return squad_section(faction) ~= nil and has_point(faction)
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 4. Раненый
+--
+-- task.data: squad, squad_name - его отряд; wounded, wounded_name - НПС (id и имя объекта); wounded_char - имя для
+-- текстов; helped - игрок отдал аптечку; home - база, куда он идёт; arrived - дошёл (или идти некуда).
+----------------------------------------------------------------------------------------------------------------------
+-- Серверный объект раненого (тот же объект) или nil
+local function wounded_se(task)
+  local d = task.data
+  local se = d.wounded and alife_object(d.wounded)
+  if se and se:name() == d.wounded_name then
+    return se
+  end
+  return nil
+end
+
+local function wounded_alive(task)
+  local se = wounded_se(task)
+  if not se then
+    return false
+  end
+  local npc = online_npc(task.data.wounded, task.data.wounded_name)
+  if npc then
+    return npc:alive()
+  end
+  return se:alive()
+end
+
+-- Отряд раненого (тот же объект, с бойцами) или nil
+local function wounded_squad(task)
+  local d = task.data
+  local squad = d.squad and alife_object(d.squad)
+  if IsSquad(squad) and squad:name() == d.squad_name and squad:npc_count() > 0 then
+    return squad
+  end
+  return nil
+end
+
+-- Отряд из одного бойца: лишние бойцы снимаются (командир остаётся). Возвращает id оставшегося или nil
+local function trim_to_one(squad)
+  local keep = squad:commander_id()
+  local ids = {}
+  for k in squad:squad_members() do
+    ids[#ids + 1] = k.id
+  end
+  if keep == nil or keep == MAX_COUNT_ID_SIZE then
+    keep = ids[1]
+  end
+  for i = 1, #ids do
+    if ids[i] ~= keep then
+      squad:remove_npc(ids[i])
+    end
+  end
+  return keep
+end
+
+-- Держать раненым (см. шапку): неуязвимость, полоса здоровья, без самолечения и без помощи соседей
+local function hold_wounded(npc)
+  npc:invulnerable(true)
+  local hp = npc.health
+  if hp and (hp < WOUND.min or hp > WOUND.max) then
+    npc:set_health_ex(WOUND.hp)
+  end
+  local st = db.storage[npc:id()]
+  if not st then
+    return
+  end
+  local w = st.wounded
+  if w then
+    w.autoheal = false
+    w.not_for_help = true
+  end
+  if utils.load_var(npc, "begin_wounded") ~= nil then
+    utils.save_var(npc, "begin_wounded", nil)
+  end
+end
+
+local function wounded_name(task)
+  local name = task.data.wounded_char
+  return (name and name ~= "") and name or game.translate_string("st_gwd_quests_wounded_npc")
+end
+
+local function giver_name(task)
+  local name = task.data.npc_name
+  return (name and name ~= "") and name or game.translate_string("st_gwd_quests_wounded_giver")
+end
+
+-- Ближайшая к точке база группировки раненого (локация точки и соседние, по глобальной карте); нет - смарт отряда
+-- выдавшего; нет и его - nil
+local function pick_home(task)
+  local d = task.data
+  local from = alife_object(d.smart)
+  local from_level = level_of(from)
+  local fx, fz
+  if from then
+    fx, fz = global_xz(from.position, from_level)
+  end
+  local best, best_d
+  if fx then
+    local levels = {from_level}
+    for _, n in ipairs(utils.level_neighbours(from_level)) do
+      levels[#levels + 1] = n
+    end
+    for _, lvl in ipairs(levels) do
+      for _, id in ipairs(utils.level_bases(lvl)) do
+        local owner, known = smart_owner(id)
+        local se = alife_object(id)
+        if known and owner == d.faction and se then
+          local x, z = global_xz(se.position, lvl)
+          local dd = x and dist_xz(fx, fz, x, z)
+          if dd and (not best_d or dd < best_d or (dd == best_d and id < best)) then
+            best, best_d = id, dd
+          end
+        end
+      end
+    end
+  end
+  if best then
+    return best
+  end
+  if d.giver_smart and IsSmart(alife_object(d.giver_smart)) then
+    return d.giver_smart
+  end
+  return nil
+end
+
+-- Аптечка ушла из инвентаря игрока (actor_on_item_drop): запомнить её id. Старые записи (дольше MEDKIT_DROP_TTL)
+-- снимаются здесь же - таблица не растёт (аптечки, которые игрок выбросил или съел)
+local function note_actor_drop(item)
+  local now = time_global()
+  for id, at in pairs(actor_drops) do
+    if now < at or now - at > MEDKIT_DROP_TTL then
+      actor_drops[id] = nil
+    end
+  end
+  actor_drops[item:id()] = now
+end
+
+-- Предмет только что ушёл от игрока (а не из собственного инвентаря НПС при выходе в онлайн). Запись снимается: одна
+-- передача - одно засчитывание
+local function from_actor(item)
+  local id = item:id()
+  local at = actor_drops[id]
+  actor_drops[id] = nil
+  local now = time_global()
+  return at ~= nil and now >= at and now - at <= MEDKIT_DROP_TTL
+end
+
+-- Игрок отдал аптечку: встать, перестать быть объектом уборки, идти на базу
+local function on_helped(task, npc)
+  local d = task.data
+  d.helped = true
+  npc:set_health_ex(WOUND.healed)
+  local st = db.storage[npc:id()]
+  local w = st and st.wounded
+  if w then
+    w.autoheal = true
+    w.not_for_help = false
+  end
+  -- провал или снятие задания после помощи спасённого не удаляют
+  task:track(d.squad, {cleanup = false})
+  d.home = pick_home(task)
+  if d.home and not task:send_squad(d.squad, d.home) then
+    d.home = nil
+  end
+  if not d.home then
+    task:send_squad(d.squad, nil, {restore = false})
+    d.arrived = true
+  end
+  log("helped: %s, home %s", tostring(d.wounded), tostring(d.home))
+  task:news(task:text("st_gwd_quests_wounded_news_helped", wounded_name(task)))
+  task:refresh()
+end
+
+-- Дошёл до базы - в симуляцию, с целью симуляции на этой базе
+local function update_home(task)
+  local d = task.data
+  if not d.helped or d.arrived or not d.home then
+    return
+  end
+  local squad = wounded_squad(task)
+  if not squad then
+    d.arrived = true -- погиб по дороге или пропал
+    return
+  end
+  local dist = utils.object_distance(squad.id, d.home)
+  if squad.smart_id == d.home or (dist and dist <= HOME_RADIUS) then
+    task:send_squad(squad.id, nil, {restore = false})
+    sim_squad.set_target(squad, d.home)
+    d.arrived = true
+    log("the rescued squad %s is at the base %s: back to the simulation", tostring(squad.id), tostring(d.home))
+  end
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 5. Мутанты
+--
+-- task.data.mutants (nil - варианта нет): section - секция отряда; state - "planned" (ждут игрока) | "spawned" |
+-- "gone" (перебиты); squad, squad_name - отряд; met - появлялись хоть раз (надбавка).
+----------------------------------------------------------------------------------------------------------------------
+-- Спавн мутантов включён: общая опция игры и опция уровня точки (как sim_brain)
+local function mutants_allowed(level_id)
+  if not utils.mutants_enabled() then
+    return false
+  end
+  local sim = alife()
+  local name = level_id and sim and sim:level_name(level_id)
+  if name and not axr_main.config:r_value("mm_options", "enable_spawn_mutants_on_" .. name, 1, true) then
+    return false
+  end
+  return true
+end
+
+local function pick_mutants()
+  local pool = {}
+  for _, section in ipairs(MUTANT_SQUADS) do
+    if system_ini():section_exist(section) then
+      pool[#pool + 1] = section
+    end
+  end
+  return #pool > 0 and pool[math.random(1, #pool)] or nil
+end
+
+local function mutant_squad(m)
+  local squad = m and m.squad and alife_object(m.squad)
+  if IsSquad(squad) and squad:name() == m.squad_name and squad:npc_count() > 0 then
+    return squad
+  end
+  return nil
+end
+
+-- Радиус онлайна ALife, метры
+local function online_radius()
+  local sim = alife()
+  return sim and sim:switch_distance() or 0
+end
+
+-- Убрать мутантов сейчас. Онлайн-отряд база удалила бы только по уходу в офлайн, а офлайн-бой с раненым на той же точке
+-- его убьёт: игрок уже далеко (за MUTANT_LEAVE_SHARE радиуса онлайна), поэтому отряд удаляется сразу
+local function drop_mutants(task, m)
+  local squad = mutant_squad(m)
+  if squad then
+    -- офлайн-отряд release удаляет сразу; онлайн - откладывает до офлайна, поэтому удаляем сами (отложенная запись базы
+    -- потом не найдёт объекта: она сверяет имя)
+    local online = squad.online
+    task:release(squad.id)
+    if online then
+      sim_squad.remove_squad(squad)
+    end
+    log("mutants %s removed: the actor is away", tostring(m.squad))
+  end
+  m.squad, m.squad_name = nil, nil
+end
+
+local function update_mutants(task)
+  local d = task.data
+  local m = d.mutants
+  if not m or m.state == "gone" then
+    return
+  end
+  local radius = online_radius()
+  if m.state == "spawned" then
+    local squad = mutant_squad(m)
+    if not squad then
+      m.state = "gone"
+      log("mutants %s are gone", tostring(m.squad))
+      task:refresh()
+      return
+    end
+    -- Расстояние до самих мутантов, а не до раненого: спасённый уходит на базу (или раненый остался, а мутанты гонятся
+    -- за игроком) - пока игрок рядом с мутантами, они не исчезают у него на глазах
+    local far = utils.object_distance(0, squad.id) or math.huge
+    if far > radius * MUTANT_LEAVE_SHARE then
+      drop_mutants(task, m)
+      m.state = d.helped and "gone" or "planned"
+    end
+    return
+  end
+  -- planned: ждут игрока, пока раненый не спасён
+  if d.helped then
+    return
+  end
+  if not online_npc(d.wounded, d.wounded_name) then
+    return
+  end
+  local dist = utils.object_distance(0, d.wounded)
+  if not dist or dist < MUTANT_SPAWN_MIN or dist > radius * MUTANT_SPAWN_SHARE then
+    return
+  end
+  local squad = task:spawn_squad(m.section, d.smart, {cleanup = "end"})
+  if not squad then
+    log("mutants [%s] are not made at %s", tostring(m.section), tostring(d.smart))
+    return
+  end
+  m.state, m.squad, m.squad_name, m.met = "spawned", squad.id, squad:name(), true
+  log("mutants %s [%s] at %s, the actor %s m away", tostring(squad.id), m.section, tostring(d.smart), tostring(dist))
+  task:news("st_gwd_quests_wounded_news_mutants")
+  task:refresh()
+end
+
+-- Метка на мутантах (spots задания)
+local function mutant_spots(task)
+  local squad = mutant_squad(task.data.mutants)
+  if not squad then
+    return nil
+  end
+  return {{target = squad.id, type = MUTANT_SPOT, hint = "st_gwd_quests_wounded_mutants_hint"}}
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 6. Награда и тексты
+----------------------------------------------------------------------------------------------------------------------
+local function reward_money(task)
+  local d = task.data
+  local money = REWARD.money[d.ring or 1] or REWARD.money[1]
+  if d.mutants and d.mutants.met then
+    money = money + REWARD.mutants
+  end
+  return money
+end
+
+local reward_text = gwd_quests_common.reward_text
+
+local function time_limit(task)
+  return TIME_LIMIT[task.data.ring or 1] or TIME_LIMIT[1]
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 7. Описание задания (wiki\doc\addons\lua_api.md, «Задания (квесты)»). Функции def база зовёт защищённо: ошибка в них -
+-- строка [addon:gwd_quests] в логе и безопасное значение.
+----------------------------------------------------------------------------------------------------------------------
+local GIVERS = {role = "regular", relation = "friend", check = function(npc, task)
+  return npc_offers(npc)
+end}
+
+local TASK_DEF = {
+  -- Заголовок: до выдачи (новости черновика) - название квеста, после - с именем раненого
+  title = function(task)
+    if task.data.wounded then
+      return task:text("st_gwd_quests_wounded_title", wounded_name(task))
+    end
+    return "st_gwd_quests_wounded_name"
+  end,
+  descr = function(task)
+    local d = task.data
+    return task:text("st_gwd_quests_wounded_descr", giver_name(task), smart_title(d.smart), level_title(d.level),
+      addons.tasks.format_time(task:time_left() or time_limit(task), {dot = false}))
+  end,
+  ready_descr = function(task)
+    return task:text("st_gwd_quests_wounded_ready", wounded_name(task), giver_name(task), reward_text(task))
+  end,
+  icon = TASK_ICON,
+
+  -- Предлагает рядовой своей или дружественной группировки (check - npc_offers); сдать и отказаться - только ему же
+  givers = GIVERS,
+  turn_in = "giver",
+  cancel = "giver",
+
+  -- Одновременно - одно задание (один id); после любого исхода - пауза для всех; у НПС - свой перерыв (npc_offers)
+  repeatable = true,
+  retry = true,
+  cooldown = LIMITS.cooldown,
+
+  available = function(task)
+    return addons.options.get(OPT_ENABLED) and true or false
+  end,
+
+  -- Реплика НПС: точка, локация, срок, оплата (без надбавки: о мутантах он не знает)
+  offer_text = function(task, npc)
+    if not (draft_ok(task, npc) or prepare(task, npc)) then
+      return nil
+    end
+    local d = task.data
+    return task:text("st_gwd_quests_wounded_job", smart_title(d.smart), level_title(d.level),
+      addons.tasks.format_time(time_limit(task), {dot = false}), reward_text(task))
+  end,
+
+  -- «Берусь»: только на условиях, которые НПС назвал (gwd_quests_common.accept_draft): названный черновик не годится -
+  -- отказ «обстановка изменилась», следующий разговор предложит новые условия; черновика нет - выбор сейчас, нет
+  -- выбора - свой отказ квеста
+  on_accept = function(task, npc)
+    return gwd_quests_common.accept_draft(task, npc, draft_named, draft_ok_at_accept, prepare,
+      "st_gwd_quests_wounded_refused")
+  end,
+
+  -- Выдано: точка (если её не выбрал диалог), раненый, бросок мутантов, история НПС
+  on_give = function(task)
+    local d = task.data
+    if not d.smart then
+      prepare(task, task:giver())
+    end
+    local section = squad_section(d.faction)
+    if not (d.smart and section) then
+      utils.warn("[addon:%s] wounded: no point or squad section for %s: the task is not given", ADDON_ID,
+        tostring(d.faction))
+      task:cancel()
+      return
+    end
+    local squad = task:spawn_squad(section, d.smart, {cleanup = "end"})
+    if not squad then
+      utils.warn("[addon:%s] wounded: the squad [%s] is not made at %s: the task is not given", ADDON_ID, section,
+        tostring(d.smart))
+      task:cancel()
+      return
+    end
+    local id = trim_to_one(squad)
+    local se = id and alife_object(id)
+    if not se then
+      utils.warn("[addon:%s] wounded: the squad [%s] has no npc: the task is not given", ADDON_ID, section)
+      task:cancel()
+      return
+    end
+    d.squad, d.squad_name = squad.id, squad:name()
+    d.wounded, d.wounded_name, d.wounded_char = id, se:name(), se:character_name()
+    d.helped, d.home, d.arrived = nil, nil, nil
+    d.mutants = nil
+    if math.random(1, 100) <= MUTANT_CHANCE and mutants_allowed(d.level) then
+      local m = pick_mutants()
+      d.mutants = m and {section = m, state = "planned"} or nil
+    end
+    local giver = task:giver_id()
+    history:remember(giver)
+    log("given: the wounded %s (%s) of %s at %s (level %s, ring %s), mutants %s, giver %s", tostring(id), section,
+      tostring(d.faction), tostring(d.smart), tostring(d.level), tostring(d.ring),
+      d.mutants and d.mutants.section or "no", tostring(giver))
+  end,
+
+  -- Одна цель: отдать раненому аптечку. Засчитывает событие npc_on_item_take с аптечкой от игрока (events ниже), цель -
+  -- флаг helped; метка - на раненом (id серверного объекта: и офлайн, до выхода в онлайн). Пока цель не выполнена,
+  -- метка ПДА - на раненом; на выдавшем (turn_in = "giver") - только после «готово»
+  objectives = {
+    {
+      id = "help",
+      text = function(task)
+        return task:text("st_gwd_quests_wounded_obj", wounded_name(task))
+      end,
+      target = function(task)
+        return wounded_se(task) and task.data.wounded or nil
+      end,
+      hint = function(task)
+        return task:text("st_gwd_quests_wounded_hint", wounded_name(task))
+      end,
+      done = function(task)
+        return task.data.helped == true
+      end
+    }
+  },
+  spots = mutant_spots,
+
+  events = {
+    -- Аптечка ушла от игрока (передача в диалоге раненого, выброс, использование): запомнить, пока раненый не спасён
+    actor_on_item_drop = function(task, item)
+      if item and not task.data.helped and MEDKITS[item:section()] then
+        note_actor_drop(item)
+      end
+    end,
+    -- Раненый получил аптечку игрока (штатный диалог раненого): помощь засчитана. Его собственная аптечка (движок шлёт
+    -- npc_on_item_take за весь инвентарь НПС при выходе в онлайн) - не помощь
+    npc_on_item_take = function(task, npc, item)
+      local d = task.data
+      if d.helped or not d.wounded or npc:id() ~= d.wounded or npc:name() ~= d.wounded_name then
+        return
+      end
+      if not MEDKITS[item:section()] or task:status() ~= "active" then
+        return
+      end
+      if not from_actor(item) then
+        log("the wounded %s has his own [%s] %s: not a help", tostring(d.wounded), item:section(), tostring(item:id()))
+        return
+      end
+      log("the wounded %s got [%s] from the actor", tostring(d.wounded), item:section())
+      on_helped(task, npc)
+    end,
+    -- Раненый вышел в онлайн: защита сразу, не дожидаясь опроса (неуязвимость в сейв не пишется)
+    npc_on_net_spawn = function(task, npc)
+      local d = task.data
+      if not d.helped and d.wounded and npc:id() == d.wounded and npc:name() == d.wounded_name then
+        hold_wounded(npc)
+      end
+    end
+  },
+
+  -- Опрос: защита раненого, мутанты, дорога домой (и после «готово»)
+  on_update = function(task)
+    local d = task.data
+    local npc = online_npc(d.wounded, d.wounded_name)
+    if npc and npc:alive() then
+      if not d.helped then
+        hold_wounded(npc)
+      else
+        npc:invulnerable(mutant_squad(d.mutants) ~= nil and not d.arrived)
+      end
+    end
+    update_mutants(task)
+    update_home(task)
+  end,
+  update_period = UPDATE_PERIOD,
+
+  complete_text = "st_gwd_quests_wounded_complete",
+  abandon_reason = "st_gwd_quests_wounded_abandon_reason",
+  abandon_reply = "st_gwd_quests_wounded_abandon_reply",
+
+  -- Срок по поясу (до «готово»); вышел - провал "time"
+  time_limit = time_limit,
+  -- Выдавший погиб или пропал - провал "giver_dead" (и после «готово»: сдать некому). Игрок ждёт провала, а не тихого
+  -- снятия: в ПДА задание проваленное, новость - в on_fail
+  fail_if = {giver_dead = "fail"},
+  -- Раненый погиб или пропал до помощи
+  fail = function(task)
+    local d = task.data
+    if not d.wounded then
+      return "no_target"
+    end
+    if not d.helped and not wounded_alive(task) then
+      return "wounded_dead"
+    end
+    return false
+  end,
+  on_fail = function(task, reason)
+    log("failed: %s", tostring(reason))
+    if reason == "wounded_dead" then
+      task:news(task:text("st_gwd_quests_wounded_news_dead", wounded_name(task)))
+    elseif reason == "time" then
+      task:news(task:text("st_gwd_quests_wounded_news_time", wounded_name(task)))
+    elseif reason == "giver_dead" then
+      task:news(task:text("st_gwd_quests_wounded_news_giver_dead", giver_name(task)))
+    end
+  end,
+  -- Отказ у выдавшего (npc есть) или снятие кодом (addons.tasks.cancel, отмена выдачи в on_give) - без новости
+  on_cancel = function(task, npc)
+    local info = task:info()
+    log("cancelled at %s: %s", npc and npc:name() or "nil", tostring(info and info.fail_reason))
+  end,
+  -- Любой конец: снять неуязвимость; спасённый, не дошедший до базы, - цель симуляции на ней (pending_home: база
+  -- отпустит отряд после этого колбэка)
+  on_end = function(task, result)
+    local d = task.data
+    local npc = online_npc(d.wounded, d.wounded_name)
+    if npc then
+      npc:invulnerable(false)
+    end
+    local squad = d.helped and not d.arrived and d.home and wounded_squad(task)
+    if squad then
+      pending_home[squad.id] = {name = squad:name(), home = d.home}
+    end
+  end,
+
+  -- Награда: деньги по поясу (+ за мутантов) и предмет-благодарность. Новости о них база пошлёт сама
+  reward = {
+    money = reward_money,
+    items = function(task)
+      return task.data.gift and {[task.data.gift] = 1} or nil
+    end
+  },
+  on_reward = function(task, given_reward, npc)
+    local m = task.data.mutants
+    log("reward: money %s, gift %s, mutants %s", tostring(given_reward.money), tostring(task.data.gift),
+      m and (m.met and "met" or m.state) or "no")
+  end
+}
+
+----------------------------------------------------------------------------------------------------------------------
+-- 8. Сейв: история выдач по НПС; после конца задания - цель симуляции спасённому
+----------------------------------------------------------------------------------------------------------------------
+local function on_save_state(m_data)
+  history:save(m_data)
+end
+
+local function on_load_state(m_data)
+  history:load(m_data)
+end
+
+-- Объекты, пропущенные при загрузке (их аддон выключен): их id свободны - записи по ним больше не наши
+local function on_save_objects_skipped(skipped)
+  history:skipped(skipped)
+end
+
+-- Кадр после конца задания: база уже отпустила отряд спасённого без цели - цель симуляции на его базе
+local function on_actor_update()
+  if next(pending_home) == nil then
+    return
+  end
+  for id, p in pairs(pending_home) do
+    local squad = alife_object(id)
+    if IsSquad(squad) and squad:name() == p.name and (squad.scripted_target == nil or squad.scripted_target == "") and
+      IsSmart(alife_object(p.home)) then
+      sim_squad.set_target(squad, p.home)
+      log("the rescued squad %s goes to the base %s", tostring(id), tostring(p.home))
+    end
+  end
+  pending_home = {}
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 9. Регистрация (зовёт on_load точки входа gwd_quests_main, список QUESTS)
+----------------------------------------------------------------------------------------------------------------------
+function register(ctx)
+  log("register: version %s", ctx.version)
+
+  -- Опция: подпись - строка ui_mm_<id опции>, подсказка - ui_mm_<id опции>_hint (st_gwd_quests_wounded.xml)
+  addons.options.register(OPT_TAB, {id = OPT_ENABLED_ID, typ = "check", default = true})
+
+  if not addons.register_task then
+    utils.warn("[addon:%s] wounded: addons.register_task is missing (an old version of the game): the quest is skipped",
+      ADDON_ID)
+    return
+  end
+  if not addons.register_task(TASK_ID, TASK_DEF) then
+    utils.warn("[addon:%s] wounded: the task %s is not registered (the reason is above)", ADDON_ID, TASK_ID)
+  end
+end
+
+-- Движок зовёт on_game_start у всех модулей аддона до загрузки сейва: подписки успевают к load_state. Свои подписки
+-- модуля снимаются при addon_reload сами
+function on_game_start()
+  history:clear()
+  pending_home = {}
+  point_cache = nil
+  actor_drops = {}
+  RegisterScriptCallback("save_state", on_save_state)
+  RegisterScriptCallback("load_state", on_load_state)
+  RegisterScriptCallback("on_save_objects_skipped", on_save_objects_skipped)
+  RegisterScriptCallback("actor_on_update", on_actor_update)
+end

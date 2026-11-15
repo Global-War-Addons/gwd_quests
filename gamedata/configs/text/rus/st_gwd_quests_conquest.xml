@@ -1,0 +1,101 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  Строки квеста «Захват соседней локации» аддона gwd_quests (русский). Общие строки аддона (вкладка настроек) - в
+  st_gwd_quests.xml, строки каждого квеста - в своём файле st_gwd_quests_<квест>.xml: так квесты правятся независимо.
+  Движок читает все text\<язык>\*.xml всех слоёв сам - список файлов не нужен.
+  id начинаются с id аддона и квеста (st_gwd_quests_conquest_*, ui_mm_gwd_quests_conquest_*): так они не совпадут с
+  чужими и со строками других квестов аддона.
+  Те же id должны быть в text\eng\: отката на другой язык нет, без строки игра покажет её id.
+  %s подставляет task:text(id, ...) скрипта gwd_quests_conquest.script (форматирование как у strformat).
+-->
+<string_table>
+    <!-- Задание в ПДА (поля title, descr, ready_descr описания задания в gwd_quests_conquest.script) -->
+    <!-- Название квеста: заголовок, пока локация не выбрана, и заголовок новостей квеста -->
+    <string id="st_gwd_quests_conquest_name">
+        <text>Захват соседней локации</text>
+    </string>
+    <!-- Заголовок: %s - название целевой локации -->
+    <string id="st_gwd_quests_conquest_title">
+        <text>Захват: %s</text>
+    </string>
+    <!-- Описание: %s - локация, %s - сколько осталось времени. Под ним база допишет строку цели с прогрессом -->
+    <string id="st_gwd_quests_conquest_descr">
+        <text>Приказ: взять под контроль группировки все вражеские базы на локации %s. База засчитывается, когда её владельцем станет наша группировка: перебейте гарнизон, и пусть базу займут свои, или захватите её сами. Засчитанная база остаётся засчитанной, даже если враг потом её отобьёт. Осталось времени: %s.</text>
+    </string>
+    <!-- Строка цели: база допишет «: n/N» (у цели show_count = true - и при одной базе) -->
+    <string id="st_gwd_quests_conquest_obj">
+        <text>Захвачено баз</text>
+    </string>
+    <!-- Подсказка метки red_location на базе-цели: %s - название базы (поле hint цели - функция) -->
+    <string id="st_gwd_quests_conquest_base_hint">
+        <text>Цель захвата: вражеская база «%s»</text>
+    </string>
+    <!-- Готово к сдаче: %s - локация. У группировки игрока есть НПС-лидер / нет (погиб, лидеры выключены, лидер -
+         сам игрок) -->
+    <string id="st_gwd_quests_conquest_ready_leader">
+        <text>Все вражеские базы на локации %s взяты. Вернитесь к лидеру группировки за наградой.</text>
+    </string>
+    <string id="st_gwd_quests_conquest_ready_trader">
+        <text>Все вражеские базы на локации %s взяты. Награду выдаст любой торговец группировки.</text>
+    </string>
+
+    <!-- Штатные диалоги работ у лидера (нет НПС-лидера - у любого торговца группировки) -->
+    <!-- Предложение: %s - локация, %s - число баз, %s - награда деньгами
+         (addons.tasks.reward_text: «100000 руб.») -->
+    <string id="st_gwd_quests_conquest_job">
+        <text>Есть серьёзное дело. На локации %s засел враг, его баз там - %s. Возьми их все под наш контроль, срок - неделя. Людей дадим: с тобой пойдёт отряд. Справишься - получишь %s и хороший ствол.</text>
+    </string>
+    <!-- Отказ в момент «Берусь»: вражеских баз у соседей уже нет -->
+    <string id="st_gwd_quests_conquest_refused">
+        <text>Погоди... Обстановка изменилась: по соседству врагов больше нет. Загляни позже.</text>
+    </string>
+    <!-- Сдача -->
+    <string id="st_gwd_quests_conquest_complete">
+        <text>Отличная работа. Локация наша. Держи награду - заслужил.</text>
+    </string>
+    <!-- Отмена: реплика игрока и ответ НПС -->
+    <string id="st_gwd_quests_conquest_abandon_reason">
+        <text>Не потяну я этот захват.</text>
+    </string>
+    <string id="st_gwd_quests_conquest_abandon_reply">
+        <text>Жаль. Отряд пусть остаётся с тобой - пригодится.</text>
+    </string>
+
+    <!-- Новости квеста (заголовок - st_gwd_quests_conquest_name) -->
+    <!-- %s - сколько бойцов в отряде -->
+    <string id="st_gwd_quests_conquest_news_squad">
+        <text>Группировка выделила вам отряд, бойцов: %s. Отряд пойдёт за вами и останется с вами и после задания.</text>
+    </string>
+    <string id="st_gwd_quests_conquest_news_squad_kept">
+        <text>Отряд, выделенный вам раньше, ещё жив: нового отряда не будет.</text>
+    </string>
+    <string id="st_gwd_quests_conquest_news_no_squad">
+        <text>Группировке некого дать вам в помощь: свободных бойцов нет. Задание остаётся в силе.</text>
+    </string>
+    <string id="st_gwd_quests_conquest_news_squad_lost">
+        <text>Выделенный вам отряд погиб. Другого не будет - задание остаётся в силе.</text>
+    </string>
+    <!-- База засчитана: %s - засчитано, %s - всего -->
+    <string id="st_gwd_quests_conquest_news_base">
+        <text>База под контролем группировки. Захвачено баз: %s из %s.</text>
+    </string>
+    <string id="st_gwd_quests_conquest_news_leader_dead">
+        <text>Лидер группировки погиб. Сдать задание можно любому торговцу группировки.</text>
+    </string>
+    <!-- НПС-лидера не стало не из-за смерти (игрок сам стал лидером группировки) -->
+    <string id="st_gwd_quests_conquest_news_no_npc_leader">
+        <text>Сдать задание теперь можно любому торговцу группировки.</text>
+    </string>
+    <string id="st_gwd_quests_conquest_news_no_targets">
+        <text>На соседних локациях нет вражеских баз: задание провалено.</text>
+    </string>
+
+    <!-- Окно настроек, вкладка gwd_quests (её подпись ui_mm_gwd_quests - в st_gwd_quests.xml). Подпись строки -
+         ui_mm_<id опции>, подсказка - ui_mm_<id опции>_hint (gw_options.script, ui_mm_opt_main.script) -->
+    <string id="ui_mm_gwd_quests_conquest_enabled">
+        <text>Предлагать задание «Захват соседней локации»</text>
+    </string>
+    <string id="ui_mm_gwd_quests_conquest_enabled_hint">
+        <text>Пример квеста в аддоне: лидер группировки игрока предлагает взять все вражеские базы на соседней локации и даёт в помощь отряд. Нет живого лидера группировки (погиб, лидер - вы сами) - задание даёт любой её торговец. Уже выданное задание не отменяется.</text>
+    </string>
+</string_table>

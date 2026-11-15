@@ -1,0 +1,764 @@
+-- gwd_quests_hunt_together - квест «Охота вместе» аддона gwd_quests (пример квестов в аддонах GlobalWar).
+--
+-- План: plans\addon_quests\plan.md, раздел 11 (журнал: квест №3 «Охота вместе»). Справочник API:
+-- wiki\doc\addons\howto\quests.md (правило НПС с resting, роли "regular" / "commander", turn_in = false, события
+-- шины, закрепление отрядов) и раздел «Задания (квесты)» в wiki\doc\addons\lua_api.md.
+--
+-- Что видит игрок:
+--   1. Боец отряда, который отдыхает на точке (правило НПС resting = true), в диалоге «Есть работа?» зовёт на охоту:
+--      рядом, на той же локации, стая мутантов - отряд собирается её выбить. НПС называет точку, сколько голов в
+--      стае, срок и оплату.
+--   2. «Берусь» - отряд сам снимается с точки и идёт к мутантам (на смарт, где стоит стая). В напарники игроку он
+--      не записывается: игрок им не командует, отряд идёт своей дорогой. Метка задания - на отряде мутантов.
+--   3. Цель - выбить стаю целиком. Засчитывается смерть любого мутанта стаи, кто бы его ни убил (отряд, игрок,
+--      кто-то третий), но игрок должен участвовать: убить хотя бы одного мутанта стаи (сам или его напарник) или быть
+--      рядом, не дальше PRESENCE_DIST метров от мутанта в момент его смерти. Стаю выбили без игрока - провал.
+--   4. Стая выбита при игроке - задание выполнено сразу, без сдачи (turn_in = false): награда приходит по рации.
+--   5. После любого конца (успех, провал, снятие) отряд идёт занимать ближайшую к нему точку - см. «Куда отряд идёт
+--      после охоты». Он не остаётся висеть закреплённым на смарте мутантов.
+--   6. Отказаться - «Хочу отказаться от задания» у любого бойца этого отряда.
+--
+-- Кто выдаёт (правило givers и npc_offers):
+--   - роль "regular" или "commander": рядовой или командир своего отряда, не сервисный НПС (торговец, медик, механик,
+--     бармен и т. п. - у них своя роль). Отряд без роли (utils.squad_role = nil): не отряд лидера, торговца, медика;
+--   - resting = true: отряд стоит на своей точке и отдыхает (действие отряда «отдых», боя симуляции нет) - идущий
+--     отряд или отряд в бою на охоту не зовёт;
+--   - relation = "friend": группировка игрока или дружественная ему. Почему не нейтралы: на охоту зовут тех, с кем
+--     воюют бок о бок - нейтрал чужака в общий бой не позовёт, а враг с игроком не разговаривает вовсе;
+--   - сам НПС: не сюжетный, живой, не раненый, не зомбированный, не нейтральный торговец-бармен, не враг игроку
+--     лично; отряд - не сюжетный, не напарники игрока, не закреплён чужой целью (scripted_target: задание, режим
+--     игры), в нём не меньше LIMITS.min_squad бойцов (один сталкер на стаю не пойдёт);
+--   - на локации отряда есть мутанты: отряд монстров симуляции (is_squad_monster) с живыми, не закреплённый чужой
+--     целью, у которого есть смарт (свой, куда идёт, или ближайший к стае) - туда и пойдёт отряд. Логово с
+--     мутантами - это тот же отряд монстров на смарте-логове. Берётся ближайшая к отряду стая;
+--   - спавн мутантов включён в опциях игры (utils.mutants_enabled: mm_options enable_spawn_mutants - тот же ключ
+--     читают sim_brain и sim_smart). Игрок отключил мутантов - квест не появляется вообще (available).
+--
+-- Как отряд идёт к мутантам. Отряд закрепляется на смарте стаи (utils.send_squad_to_smart: scripted_target, как у
+-- отрядов режимов игры, и метка удержания __gw_keep_target - squad_control плагина gw_eoc такую цель не стирает): идёт
+-- туда и стоит, в атаку симуляции не уходит и в гарнизон не упаковывается. Стая ушла на другой смарт - отряд
+-- перенацеливается (опрос on_update). scripted_target и метку движок в сейв отряда не пишет, поэтому после загрузки
+-- опрос ставит их снова.
+--   Почему не task:send_squad API (через него держит засаду «Посылка»). Закрепление API по концу выдачи отпускает
+--   отряд ПОСЛЕ колбэков концов (on_end): «вернуться туда, где стоял» (restore = true) или «без цели». Цели «ближайшая
+--   точка от того места, где отряд сейчас» у API нет, а поставить её в on_end нельзя - отпуск API следом её сотрёт.
+--   Поэтому закреплением отряда квест управляет сам - тем же хелпером utils.send_squad_to_smart, что и API.
+--
+-- Куда отряд идёт после охоты (release, nearest_point). Отпускаем закрепление и ставим цель симуляции
+-- (sim_squad.set_target, как приказ отряду из ПДА) - ближайший к отряду смарт его локации, куда его пускает
+-- симуляция: проверка смарта target_precondition (та же, по которой sim_board выбирает цели отрядам: свойства
+-- смарта для группировки, предел населения, время суток для ресурсов и территорий, выброс) и смарт свободный или
+-- своей группировки (владелец - нет, "none" или группировка отряда; владелец неизвестен без плагина gw_eoc - решает
+-- одна target_precondition). Подходящего нет - отряд остаётся без цели, и симуляция выберет её сама. Отряд, который
+-- за время охоты стал напарником игрока или закреплён чужой целью, квест не трогает.
+--
+-- Провалы и снятие:
+--   - отряд погиб (бойцов не осталось, в т. ч. в офлайн-бою без событий) - провал squad_dead;
+--   - отряд снят с игры живым (событие squad_on_remove с бойцами: удалён скриптом, лишний на смарте по лимиту плагина
+--     gw_eoc) - тихое снятие squad_gone с новостью: игрок не виноват;
+--   - стаю выбили без игрока - провал no_actor; выбили в офлайн-бою (стая пропала без бойцов: remove_npc симуляции событий
+--     не шлёт) - так же, а если игрок до этого участвовал - успех;
+--   - стая исчезла, не выбитая до конца (упакована, удалена, ушла на другую локацию - data.level, локация выдачи) -
+--     тихое снятие с новостью (fail возвращает причину и "remove"): игрок не виноват. Цель стаи на другой локации
+--     отряд не преследует - стоит на прежнем смарте, пока стая не ушла;
+--   - срок TIME_LIMIT вышел - провал time; игрок погиб - actor_dead; сменил группировку - faction_changed.
+--
+-- Награда (REWARD) - деньги по размеру стаи (REWARD.base + REWARD.per_mutant за голову, от REWARD.min до REWARD.max) и
+-- с вероятностью REWARD.artefact_chance процентов - один младший обычный артефакт пула gwd_quests_rewards (ранг 1,
+-- 6000-9000). Для сравнения: «Охота» - 10000 и 3 аптечки за 3 убийства в одиночку за сутки; здесь основную работу
+-- делает отряд, поэтому деньги чуть ниже (стая из 3 - 7000, из 6 - 10000), а артефакт - как трофей «на удачу».
+-- НПС называет награду в предложении: артефакт выбирается в черновике (task_artefacts).
+--
+-- Лимиты: одно такое задание одновременно (одно задание: база не предлагает уже взятое), один отряд - не чаще раза в
+-- LIMITS.squad_cooldown игровых часов (от выдачи; история - своё состояние модуля в сейве), опция включения на вкладке
+-- аддона.
+--
+-- Что показывает (по порядку в файле):
+--   1. правило НПС с resting = true и ролями {"regular", "commander"}, check по отряду НПС;
+--   2. своё закрепление отряда (scripted_target) с отпуском на ближайшую точку по логике симуляции;
+--   3. цель с прогрессом по событию шины squad_on_npc_death, засчитывание «кто бы ни убил» с условием участия игрока;
+--   4. turn_in = false (выполнено - награда сразу), cancel - функция-правило (любой боец отряда);
+--   5. проверку опции спавна мутантов (utils.mutants_enabled).
+--
+-- Логи - utils.debug (видны при запуске с -logs или -dbgdev), строки начинаются с [addon:gwd_quests] hunt_together:.
+-- Весь текст для игрока - id строк из gamedata\configs\text\<язык>\st_gwd_quests_hunt_together.xml.
+
+----------------------------------------------------------------------------------------------------------------------
+-- Имена и числа. Всё, что настраивается, - здесь.
+----------------------------------------------------------------------------------------------------------------------
+local ADDON_ID = "gwd_quests"
+
+-- Имя задания: id задания ПДА и ключ его записи в сейве (m_data.gw_tasks)
+local TASK_ID = "gwd_quests_hunt_together"
+
+-- Опция «предлагать квест» на вкладке gwd_quests (её регистрирует gwd_quests_main). Ключ для addons.options.get -
+-- "<вкладка>:<опция>"; галочка хранится в axr_options.ltx, секция [gwd_quests], ключ enable_<id опции>.
+local OPT_TAB = "gwd_quests"
+local OPT_ENABLED_ID = "gwd_quests_hunt_together_enabled"
+local OPT_ENABLED = OPT_TAB .. ":" .. OPT_ENABLED_ID
+
+local HOUR = 60 * 60
+
+-- Срок охоты: 12 игровых часов от выдачи (стая на той же локации - отряду хватит дойти и подраться)
+local TIME_LIMIT = 12 * HOUR
+
+-- Лимиты:
+--   squad_cooldown - игровых секунд от выдачи до нового предложения у того же отряда (сутки);
+--   min_squad      - бойцов в отряде не меньше стольких: один сталкер на стаю не зовёт.
+local LIMITS = {squad_cooldown = 24 * HOUR, min_squad = 2}
+
+-- Игрок участвует: убил мутанта стаи (сам или напарник) или был не дальше стольких метров от мутанта в момент его
+-- смерти. 60 м - дистанция боя с мутантами (они нападают в упор): игрок рядом стреляет, отвлекает, лечит своих, даже
+-- если добивают другие; издалека через всю локацию - уже не участие.
+local PRESENCE_DIST = 60
+
+-- Как часто (мс реального времени) опрашивать отряд и стаю: живы ли, где стая, закреплён ли отряд
+local UPDATE_PERIOD = 2000
+
+-- Награда: деньги base + per_mutant за голову стаи, от min до max; artefact_chance - вероятность (проценты)
+-- младшего обычного артефакта пула gwd_quests_rewards
+local REWARD = {base = 4000, per_mutant = 1000, min = 6000, max = 12000, artefact_chance = 50}
+
+-- Иконка задания в ПДА и в новостях квеста (configs\ui\textures_descr\ui_actor_newsmanager_icons.xml)
+local TASK_ICON = "ui_inGame2_PD_Ohotnik_na_mutantov"
+
+-- Поля черновика (task.data до выдачи): очищаются перед новым выбором
+local DRAFT_KEYS = {"squad", "squad_name", "faction", "npc_name", "mutants", "mutants_name", "size", "smart", "money",
+  "artefact", "reward_artefacts", "picked_at", "kills", "participated", "wiped", "end_reason", "removed",
+  "mutants_end", "squad_end", "level"}
+
+----------------------------------------------------------------------------------------------------------------------
+-- Состояние модуля (в сейве): какой отряд и когда звал на охоту - история gwd_quests_common.new_history по id отряда,
+-- ключ сейва m_data.gwd_quests_hunt_together, записи старше LIMITS.squad_cooldown в сейв не идут
+----------------------------------------------------------------------------------------------------------------------
+local history = gwd_quests_common.new_history("gwd_quests_hunt_together", LIMITS.squad_cooldown)
+
+local function log(fmt, ...)
+  utils.debug("[addon:" .. ADDON_ID .. "] hunt_together: " .. fmt, ...)
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 1. Помощники: уровень, владелец, отряды
+----------------------------------------------------------------------------------------------------------------------
+-- Общие помощники аддона (gwd_quests_common): уровень серверного объекта, владелец смарта и известен ли он (nil,
+-- false - плагин gw_eoc не ответил)
+local level_of = gwd_quests_common.level_of
+local owner_of = gwd_quests_common.base_owner
+
+-- Отряд по id, если он ещё тот же (имя - id мог перейти другому объекту) и в нём есть живые бойцы
+local function live_squad(id, name)
+  local squad = id and alife_object(id)
+  if IsSquad(squad) and (name == nil or squad:name() == name) and squad:npc_count() > 0 then
+    return squad
+  end
+  return nil
+end
+
+-- Отряд закреплён чужой целью (задание, режим игры, охотники): scripted_target не пуст
+local function held_by_someone(squad)
+  local target = squad.scripted_target
+  return target ~= nil and target ~= ""
+end
+
+-- Секция отряда в списке игнора симуляции (служебные отряды)
+local function ignored(squad)
+  local ignore = sim_tables.ignore
+  return ignore ~= nil and ignore[squad:section_name() or ""] ~= nil
+end
+
+-- Смарт, на котором стоит отряд или куда идёт (серверный объект) или nil
+local function squad_smart(squad)
+  local id = squad.smart_id or squad.assigned_target_id
+  local smart = id and alife_object(id)
+  return IsSmart(smart) and smart or nil
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 2. Стая: ближайший к отряду отряд мутантов его локации
+----------------------------------------------------------------------------------------------------------------------
+-- Смарт стаи, куда пойдёт отряд: её смарт (стоит или идёт), иначе ближайший к ней смарт её локации
+local function mutants_smart(m)
+  local smart = squad_smart(m)
+  if smart then
+    return smart
+  end
+  local best, best_d
+  for _, id in ipairs(utils.level_smarts(level_of(m))) do
+    local s = alife_object(id)
+    if IsSmart(s) then
+      local d = s.position:distance_to_sqr(m.position)
+      if not best_d or d < best_d then
+        best, best_d = s, d
+      end
+    end
+  end
+  return best
+end
+
+-- Отряд годится в стаю для охоты на уровне lvl: мутанты (is_squad_monster) с живыми, не закреплён чужой целью (стая
+-- задания, режима игры), не служебный
+local function mutants_ok(m, lvl)
+  return IsSquad(m) and is_squad_monster[m.player_id] == true and m:npc_count() > 0 and level_of(m) == lvl and
+    not held_by_someone(m) and not ignored(m)
+end
+
+-- Ближайшая к отряду стая его локации и её смарт, или nil. Обход всех отрядов симуляции - дешёвые проверки первыми
+local function find_mutants(squad)
+  local board = SIMBOARD
+  if not (board and board.squads) then
+    return nil
+  end
+  local lvl = level_of(squad)
+  local best, best_d, best_smart
+  for _, m in pairs(board.squads) do
+    if mutants_ok(m, lvl) then
+      local d = m.position:distance_to_sqr(squad.position)
+      if not best_d or d < best_d then
+        local smart = mutants_smart(m)
+        if smart then
+          best, best_d, best_smart = m, d, smart
+        end
+      end
+    end
+  end
+  return best, best_smart
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 3. Кто зовёт на охоту
+----------------------------------------------------------------------------------------------------------------------
+-- Отряд сам по себе может звать: бойцов не меньше LIMITS.min_squad, без роли (не лидер, не торговец, не медик...),
+-- не служебный, не сюжетный, не напарники игрока, не закреплён чужой целью. Отдых на точке проверяет правило givers
+-- базы (resting = true)
+local function squad_free(squad)
+  if not IsSquad(squad) or squad:npc_count() < LIMITS.min_squad then
+    return false
+  end
+  if utils.squad_role(squad) ~= nil or ignored(squad) then
+    return false
+  end
+  if get_object_story_id(squad.id) ~= nil or axr_companions.companion_squads[squad.id] then
+    return false
+  end
+  return not held_by_someone(squad)
+end
+
+-- НПС сам по себе может звать: не сюжетный, живой, не раненый, не зомбированный и не торговец-бармен, не враг игроку
+-- лично (gwd_quests_common.npc_eligible). Роль и отношение группировки (friend) проверяет правило givers базы
+local ELIGIBLE = {excluded = gwd_quests_common.EXCLUDED_FACTIONS}
+
+local function npc_eligible(npc)
+  return gwd_quests_common.npc_eligible(npc, ELIGIBLE)
+end
+
+-- НПС зовёт сейчас: его отряд свободен, перерыв отряда прошёл, сам НПС годится и на локации есть стая
+local function npc_offers(npc)
+  local squad = get_object_squad(npc)
+  if not squad_free(squad) then
+    return false
+  end
+  if history:on_cooldown(squad.id) then
+    return false
+  end
+  return npc_eligible(npc) and find_mutants(squad) ~= nil
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 4. Черновик выдачи (task.data до выдачи; при выдаче он становится данными задания)
+--
+-- task.data: squad, squad_name - отряд выдавшего; faction - его группировка; npc_name - имя выдавшего для текстов;
+-- mutants, mutants_name, size - стая и сколько в ней было голов; smart - смарт стаи (туда закреплён отряд); money,
+-- artefact - награда; picked_at - когда выбран черновик; kills - сколько мутантов стаи погибло; participated - игрок
+-- участвовал; wiped - стая выбита; end_reason - причина провала для fail; removed - причина тихого снятия; level -
+-- локация охоты (отряда при выдаче); squad_end / mutants_end - как отряд / стаю сняли с игры (squad_on_remove).
+----------------------------------------------------------------------------------------------------------------------
+-- Фильтр артефакта награды: младший обычный артефакт (ранг gwd_quests_rewards.RANK_JUNIOR). Функция, а не таблица
+-- при загрузке файла: модуль наград загружается по имени при первом обращении
+local function artefact_opts()
+  return {rank = gwd_quests_rewards.RANK_JUNIOR}
+end
+
+local function clear_draft(data)
+  for _, k in ipairs(DRAFT_KEYS) do
+    data[k] = nil
+  end
+end
+
+local function reward_money(size)
+  return math.max(REWARD.min, math.min(REWARD.max, REWARD.base + REWARD.per_mutant * size))
+end
+
+-- Записать в данные выдачу для НПС: его отряд, ближайшая стая, награда. false - звать некуда
+local function prepare(task, npc)
+  local data = task.data
+  clear_draft(data)
+  local squad = npc and get_object_squad(npc)
+  if not IsSquad(squad) then
+    return false
+  end
+  local m, smart = find_mutants(squad)
+  if not m then
+    return false
+  end
+  data.squad, data.squad_name, data.faction = squad.id, squad:name(), squad.player_id
+  data.level = level_of(squad)
+  data.npc_name = npc:character_name()
+  data.mutants, data.mutants_name, data.size = m.id, m:name(), m:npc_count()
+  data.smart = smart.id
+  data.money = reward_money(data.size)
+  data.picked_at = time_global()
+  if math.random(1, 100) <= REWARD.artefact_chance then
+    data.artefact = true
+    gwd_quests_rewards.task_artefacts(task, 1, artefact_opts())
+  end
+  return true
+end
+
+-- Черновик ещё годится для этого НПС: его отряд, выбран в этом разговоре (gwd_quests_common.DRAFT_TTL), стая жива. Так текст
+-- предложения не прыгает между показами, а «Берусь» не выдаёт охоту на исчезнувшую стаю. at_accept - для «Берусь»: без
+-- срока DRAFT_TTL.
+local function draft_ok(task, npc, at_accept)
+  local data = task.data
+  local squad = npc and get_object_squad(npc)
+  if not (squad and data.squad == squad.id and data.mutants) then
+    return false
+  end
+  if not at_accept and not gwd_quests_common.draft_fresh(data) then
+    return false
+  end
+  return live_squad(data.mutants, data.mutants_name) ~= nil
+end
+
+-- Для «Берусь»: тот же draft_ok, но без срока DRAFT_TTL - игрок мог читать реплику дольше минуты
+local function draft_ok_at_accept(task, npc)
+  return draft_ok(task, npc, true)
+end
+
+-- Черновик, который назвал этот НПС (для «Берусь»): его отряд и стая выбраны
+local function draft_named(task, npc)
+  local data = task.data
+  local squad = npc and get_object_squad(npc)
+  return squad ~= nil and data.squad == squad.id and data.mutants ~= nil
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 5. Отряд: закрепление на смарте стаи и отпуск на ближайшую точку
+----------------------------------------------------------------------------------------------------------------------
+-- Держать отряд на смарте стаи: цель не та (после загрузки её нет, стая ушла) - поставить снова. Отряд, ставший
+-- напарником игрока, не трогаем
+local function hold(squad, data)
+  local smart = data.smart and alife_object(data.smart)
+  if not IsSmart(smart) or axr_companions.companion_squads[squad.id] then
+    return
+  end
+  if squad.scripted_target ~= smart:name() then
+    utils.send_squad_to_smart(squad, smart)
+  end
+end
+
+-- Смарт годится в точку после охоты: он в борде симуляции, не выключен, свободен или своей группировки и пускает
+-- отряд по правилам симуляции (target_precondition - см. шапку)
+local function point_ok(smart, squad)
+  local board_smart = SIMBOARD.smarts[smart.id]
+  if not (board_smart and board_smart.squads) or smart.disabled then
+    return false
+  end
+  local owner, known = owner_of(smart.id)
+  if known and owner ~= nil and owner ~= "none" and owner ~= squad.player_id then
+    return false
+  end
+  return smart:target_precondition(squad) == true
+end
+
+-- Ближайшая к отряду точка его локации, куда его пускает симуляция: id смарта или nil
+local function nearest_point(squad)
+  local best, best_d
+  for _, id in ipairs(utils.level_smarts(level_of(squad))) do
+    local smart = alife_object(id)
+    if IsSmart(smart) and point_ok(smart, squad) then
+      local d = smart.position:distance_to_sqr(squad.position)
+      if not best_d or d < best_d or (d == best_d and id < best) then
+        best, best_d = id, d
+      end
+    end
+  end
+  return best
+end
+
+-- Конец охоты: отпустить закрепление и отправить отряд на ближайшую точку. Отряд, который держит чужая цель (стал
+-- напарником, его закрепило другое задание), не трогаем
+local function release(task)
+  local data = task.data
+  local squad = live_squad(data.squad, data.squad_name)
+  if not squad then
+    return
+  end
+  local smart = data.smart and alife_object(data.smart)
+  local held = squad.scripted_target
+  local ours = held == nil or held == "" or (IsSmart(smart) and held == smart:name())
+  if not ours or axr_companions.companion_squads[squad.id] then
+    log("the squad %s is held by someone else (%s): not released", tostring(squad.id), tostring(held))
+    return
+  end
+  utils.send_squad_to_smart(squad, nil)
+  local point = nearest_point(squad)
+  if point then
+    sim_squad.set_target(squad, point)
+  end
+  log("the squad %s is released: the nearest point %s", tostring(squad.id), tostring(point))
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 6. Опрос и события
+----------------------------------------------------------------------------------------------------------------------
+-- Опрос (on_update): отряд жив, стая на месте (ушла на другой смарт - за ней), отряд закреплён
+local function update_hunt(task)
+  local data = task.data
+  if data.end_reason or data.wiped or data.removed then
+    return
+  end
+  local squad = live_squad(data.squad, data.squad_name)
+  if not squad then
+    -- Без события squad_on_remove с бойцами отряд погиб: последний убит онлайн или снят в офлайн-бою (remove_npc
+    -- событий не шлёт). Снят с игры живым (удалён скриптом, лишний на смарте по лимиту gw_eoc) - тихое снятие
+    if (data.squad_end or "died") == "died" then
+      data.end_reason = "squad_dead"
+      log("the squad %s is dead", tostring(data.squad))
+    else
+      data.removed = "squad_gone"
+      log("the squad %s is removed from the game alive: removed", tostring(data.squad))
+    end
+    return
+  end
+  local m = live_squad(data.mutants, data.mutants_name)
+  if not m then
+    -- Без события squad_on_remove (или с ним, но без бойцов) стаю выбили в офлайн-бою: remove_npc симуляции не шлёт
+    -- ни squad_on_npc_death, ни squad_on_remove. Это «выбили», а не «исчезла»: участвовал игрок раньше - успех,
+    -- нет - провал no_actor
+    if (data.mutants_end or "died") == "died" then
+      data.wiped = true
+      if data.participated then
+        task:set_progress("kill", data.size or 1)
+        log("the mutants %s are wiped out offline, the actor took part", tostring(data.mutants))
+      else
+        data.end_reason = "no_actor"
+        log("the mutants %s are wiped out offline without the actor", tostring(data.mutants))
+      end
+      return
+    end
+    data.removed = "mutants_gone"
+    log("the mutants %s are gone (%s of %s killed): removed", tostring(data.mutants), tostring(data.kills or 0),
+      tostring(data.size))
+    return
+  end
+  -- Стая ушла на другую локацию: охоты «рядом, на той же локации» больше нет - тихое снятие. level нет (сейв до этого
+  -- поля) - локация охоты та, где стая сейчас
+  data.level = data.level or level_of(m)
+  if level_of(m) ~= data.level then
+    data.removed = "mutants_gone"
+    log("the mutants %s left the level %s: removed", tostring(m.id), tostring(data.level))
+    return
+  end
+  -- Стая сменила смарт - отряд за ней, но только на локации охоты (цель стаи на другой локации - она уходит)
+  local smart = mutants_smart(m)
+  if smart and smart.id ~= data.smart and level_of(smart) == data.level then
+    log("the mutants %s moved: the squad %s goes to the smart %s", tostring(m.id), tostring(squad.id), smart:name())
+    data.smart = smart.id
+  end
+  hold(squad, data)
+end
+
+-- Игрок рядом с погибшим мутантом: та же локация, не дальше PRESENCE_DIST
+local function actor_near(se_npc)
+  if not (db.actor and db.actor:alive() and se_npc and se_npc.position) then
+    return false
+  end
+  local sim = alife()
+  local se_actor = sim and sim:actor()
+  if not se_actor or level_of(se_npc) ~= level_of(se_actor) then
+    return false
+  end
+  return db.actor:position():distance_to_sqr(se_npc.position) <= PRESENCE_DIST * PRESENCE_DIST
+end
+
+-- Смерть бойца отряда: событие базы squad_on_npc_death(squad, se_npc, killer) - уже после unregister_member
+-- (squad:npc_count() - без погибшего); killer может быть nil. API зовёт обработчик, только пока задание выдано
+local function on_squad_npc_death(task, squad, se_npc, killer)
+  local data = task.data
+  if task:status() ~= "active" or not squad or squad.id ~= data.mutants or data.wiped then
+    return
+  end
+  data.kills = (data.kills or 0) + 1
+  if not data.participated and (addons.tasks.is_actor_side(killer) or actor_near(se_npc)) then
+    data.participated = true
+    task:news(task:text("st_gwd_quests_hunt_together_news_joined", data.npc_name or ""))
+    log("the actor takes part: kill %s", tostring(data.kills))
+  end
+  local need = data.size or 1
+  if squad:npc_count() > 0 then
+    -- стая ещё есть: прогресс - сколько погибло, но не «всё» (последний засчитывается проверкой участия ниже)
+    task:set_progress("kill", math.min(data.kills, need - 1))
+    return
+  end
+  data.wiped = true
+  if data.participated then
+    task:set_progress("kill", need)
+    log("the mutants are wiped out with the actor")
+  else
+    data.end_reason = "no_actor"
+    log("the mutants are wiped out without the actor")
+  end
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 7. Тексты
+----------------------------------------------------------------------------------------------------------------------
+local function point_title(task)
+  local id = task.data.smart
+  return id and utils.smart_title_by_id(id) or "?"
+end
+
+local function faction_title(task)
+  local f = task.data.faction
+  return f and ui_mm_faction_editor.GetName(f) or "?"
+end
+
+local function npc_name(task)
+  local name = task.data.npc_name
+  return (name and name ~= "") and name or game.translate_string("st_gwd_quests_hunt_together_npc")
+end
+
+-- Награда одной строкой: «7000 руб.» или «7000 руб. и «Медуза»» ({dot = false}: строки ставят свою точку)
+local reward_text = gwd_quests_common.reward_text
+
+----------------------------------------------------------------------------------------------------------------------
+-- 8. Описание задания (wiki\doc\addons\lua_api.md, «Задания (квесты)»). Функции def база зовёт защищённо: ошибка в них -
+-- строка [addon:gwd_quests] в логе и безопасное значение.
+----------------------------------------------------------------------------------------------------------------------
+-- Кто зовёт: рядовой или командир отряда, отдыхающего на точке, группировки игрока или дружественной (см. шапку)
+local GIVERS = {role = {"regular", "commander"}, resting = true, relation = "friend", check = function(npc, task)
+  return npc_offers(npc)
+end}
+
+-- Отказаться можно у любого бойца отряда-выдавшего
+local function squad_member(npc, task)
+  local squad = npc and get_object_squad(npc)
+  return squad ~= nil and squad.id == task.data.squad
+end
+
+local TASK_DEF = {
+  title = function(task)
+    local n, need = task:progress("kill")
+    if not task.data.mutants or need <= 0 then
+      return "st_gwd_quests_hunt_together_name"
+    end
+    return task:text("st_gwd_quests_hunt_together_title", math.min(n, need), need)
+  end,
+  descr = function(task)
+    local left = addons.tasks.format_time(task:time_left() or TIME_LIMIT, {dot = false})
+    if task.data.participated then
+      return task:text("st_gwd_quests_hunt_together_descr_joined", npc_name(task), faction_title(task),
+        point_title(task), left)
+    end
+    return task:text("st_gwd_quests_hunt_together_descr", npc_name(task), faction_title(task), point_title(task),
+      PRESENCE_DIST, left)
+  end,
+  icon = TASK_ICON,
+
+  givers = GIVERS,
+  -- Выполнено - сразу, без сдачи: награда по рации (отряд рядом, но гоняться за ним после боя незачем)
+  turn_in = false,
+  cancel = squad_member,
+
+  -- Одно задание: база не предлагает уже взятое. Повтор - после любого исхода; перерыв - у отряда (LIMITS)
+  repeatable = true,
+  retry = true,
+
+  -- Опция квеста включена и спавн мутантов в игре включён. Отряд и стаю проверяет givers.check
+  available = function(task)
+    return (addons.options.get(OPT_ENABLED) and utils.mutants_enabled()) and true or false
+  end,
+
+  -- Реплика: точка стаи, голов, срок, награда
+  offer_text = function(task, npc)
+    if not (draft_ok(task, npc) or prepare(task, npc)) then
+      return nil
+    end
+    return task:text("st_gwd_quests_hunt_together_job", point_title(task), task.data.size,
+      addons.tasks.format_time(TIME_LIMIT, {dot = false}), reward_text(task))
+  end,
+
+  -- «Берусь»: только на условиях, которые НПС назвал (gwd_quests_common.accept_draft): названный черновик не годится -
+  -- отказ «обстановка изменилась», следующий разговор предложит новые условия; черновика нет - выбор сейчас, нет
+  -- выбора - свой отказ квеста
+  on_accept = function(task, npc)
+    return gwd_quests_common.accept_draft(task, npc, draft_named, draft_ok_at_accept, prepare,
+      "st_gwd_quests_hunt_together_refused")
+  end,
+  abandon_reason = "st_gwd_quests_hunt_together_abandon_reason",
+  abandon_reply = "st_gwd_quests_hunt_together_abandon_reply",
+
+  -- Выдано: отряд в историю (перерыв от выдачи) и в путь к стае. Выдано кодом без черновика - выбрать от выдавшего,
+  -- его нет или стаи нет - выдача снимается
+  on_give = function(task)
+    local data = task.data
+    if not data.squad and not prepare(task, task:giver()) then
+      utils.warn("[addon:%s] hunt_together: no squad or no mutants: the task is not given", ADDON_ID)
+      task:cancel()
+      return
+    end
+    local squad = live_squad(data.squad, data.squad_name)
+    if not squad then
+      utils.warn("[addon:%s] hunt_together: the squad %s is gone: the task is not given", ADDON_ID, tostring(data.squad))
+      task:cancel()
+      return
+    end
+    data.kills, data.participated, data.wiped, data.end_reason, data.removed, data.mutants_end = 0, false, nil, nil, nil,
+      nil
+    data.squad_end = nil
+    data.level = data.level or level_of(squad)
+    history:remember(squad.id)
+    hold(squad, data)
+    log("given by %s: the squad %s goes to the mutants %s (%s) at the smart %s, money %s, artefact %s",
+      tostring(task:giver_id()), tostring(squad.id), tostring(data.mutants), tostring(data.size), tostring(data.smart),
+      tostring(data.money), tostring(data.artefact))
+  end,
+
+  -- Одна цель: стая выбита. Прогресс ставит событие (кто бы ни убил), последний мутант засчитывается, только если
+  -- игрок участвовал. Метка задания - на стае (target), без дополнительной red_location (spot = false)
+  objectives = {
+    {
+      id = "kill",
+      text = "st_gwd_quests_hunt_together_obj",
+      count = function(task)
+        return task.data.size or 1
+      end,
+      target = function(task)
+        local m = live_squad(task.data.mutants, task.data.mutants_name)
+        return m and m.id or nil
+      end,
+      spot = false
+    }
+  },
+
+  events = {
+    squad_on_npc_death = on_squad_npc_death,
+    -- Стаю снимают с игры: с бойцами - упакована или удалена скриптом (тихое снятие), без бойцов - выбита. Отряд
+    -- выдавшего - так же: с бойцами - снят живым (тихое снятие squad_gone), без бойцов - погиб
+    squad_on_remove = function(task, squad)
+      local data = task.data
+      if not squad then
+        return
+      end
+      if squad.id == data.mutants then
+        data.mutants_end = squad:npc_count() > 0 and "removed" or "died"
+        log("the mutants %s are removed from the game: %s", tostring(squad.id), data.mutants_end)
+      elseif squad.id == data.squad then
+        data.squad_end = squad:npc_count() > 0 and "removed" or "died"
+        log("the squad %s is removed from the game: %s", tostring(squad.id), data.squad_end)
+      end
+    end
+  },
+  on_update = update_hunt,
+  update_period = UPDATE_PERIOD,
+  update_when = "active",
+
+  time_limit = TIME_LIMIT,
+  fail_if = {faction_changed = true},
+  -- Свои провалы: игрок погиб; отряд погиб или стаю выбили без игрока (update_hunt, on_squad_npc_death). Стая исчезла,
+  -- не выбитая (update_hunt), - второе значение "remove": задание снимается тихо (итог cancelled, причина - в
+  -- info().fail_reason), как time_limit_action = "remove"
+  fail = function(task)
+    if db.actor and not db.actor:alive() then
+      return "actor_dead"
+    end
+    if task.data.removed then
+      return task.data.removed, "remove"
+    end
+    return task.data.end_reason or false
+  end,
+  on_fail = function(task, reason)
+    log("failed: %s", tostring(reason))
+    if reason == "squad_dead" then
+      task:news(task:text("st_gwd_quests_hunt_together_news_squad_dead", npc_name(task)))
+    elseif reason == "no_actor" then
+      task:news(task:text("st_gwd_quests_hunt_together_news_no_actor", npc_name(task)))
+    end
+  end,
+  -- Тихое снятие (npc = nil): стая исчезла или отряд снят с игры живым. Отказ у бойца отряда (npc есть) - без новости
+  on_cancel = function(task, npc)
+    log("cancelled at %s, removed %s", npc and npc:name() or "nil", tostring(task.data.removed))
+    if npc then
+      return
+    end
+    if task.data.removed == "mutants_gone" then
+      task:news(task:text("st_gwd_quests_hunt_together_news_gone", point_title(task)))
+    elseif task.data.removed == "squad_gone" then
+      task:news(task:text("st_gwd_quests_hunt_together_news_squad_gone", npc_name(task)))
+    end
+  end,
+  -- Любой конец: отряд идёт на ближайшую точку
+  on_end = function(task, result)
+    release(task)
+  end,
+
+  -- Награда: деньги по размеру стаи и иногда младший артефакт (назван в предложении: выбран в черновике)
+  reward = {
+    money = function(task)
+      return task.data.money or REWARD.min
+    end,
+    items = function(task)
+      if task.data.artefact then
+        return gwd_quests_rewards.task_artefacts(task, 1, artefact_opts())
+      end
+      return nil
+    end
+  },
+  on_reward = function(task, given_items, npc)
+    log("reward: money %s, artefact %s", tostring(given_items.money), tostring(task.data.artefact))
+  end
+}
+
+----------------------------------------------------------------------------------------------------------------------
+-- 9. Сейв: история выдач по отрядам
+----------------------------------------------------------------------------------------------------------------------
+local function on_save_state(m_data)
+  history:save(m_data)
+end
+
+local function on_load_state(m_data)
+  history:load(m_data)
+end
+
+-- Объекты, пропущенные при загрузке (их аддон выключен): их id свободны - записи по ним больше не наши
+local function on_save_objects_skipped(skipped)
+  history:skipped(skipped)
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 10. Регистрация (зовёт on_load точки входа gwd_quests_main, список QUESTS)
+----------------------------------------------------------------------------------------------------------------------
+function register(ctx)
+  log("register: version %s", ctx.version)
+
+  -- Опция: подпись - строка ui_mm_<id опции>, подсказка - ui_mm_<id опции>_hint (st_gwd_quests_hunt_together.xml)
+  addons.options.register(OPT_TAB, {id = OPT_ENABLED_ID, typ = "check", default = true})
+
+  if not addons.register_task then
+    utils.warn("[addon:%s] hunt_together: addons.register_task is missing (an old version of the game): the quest is " ..
+      "skipped", ADDON_ID)
+    return
+  end
+  if not addons.register_task(TASK_ID, TASK_DEF) then
+    utils.warn("[addon:%s] hunt_together: the task %s is not registered (the reason is above)", ADDON_ID, TASK_ID)
+  end
+end
+
+-- Движок зовёт on_game_start у всех модулей аддона до загрузки сейва: подписки успевают к load_state. Свои подписки
+-- модуля снимаются при addon_reload сами
+function on_game_start()
+  history:clear()
+  RegisterScriptCallback("save_state", on_save_state)
+  RegisterScriptCallback("load_state", on_load_state)
+  RegisterScriptCallback("on_save_objects_skipped", on_save_objects_skipped)
+end

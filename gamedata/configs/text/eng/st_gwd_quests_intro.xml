@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  Строки квеста-вступления "Go to a trader for new quests" аддона gwd_quests (английский), модуль gwd_quests_intro.script.
+  Те же id, что в text\rus\st_gwd_quests_intro.xml. %s подставляет task:text(id, ...) в порядке аргументов.
+-->
+<string_table>
+    <!-- Заголовок задания в ПДА -->
+    <string id="st_gwd_quests_intro_title">
+        <text>Go to a trader for new quests</text>
+    </string>
+    <!-- Описание: оставшееся время -->
+    <string id="st_gwd_quests_intro_descr">
+        <text>Go to any trader of our faction for new jobs: ask him if he has work for you. The nearest trader is marked on the PDA map. Time left: %s.</text>
+    </string>
+    <!-- Строка цели под описанием -->
+    <string id="st_gwd_quests_intro_obj">
+        <text>Ask a trader of the faction for work</text>
+    </string>
+
+    <!-- Окно настроек, вкладка gwd_quests. Подпись строки - ui_mm_<id опции>, подсказка - ui_mm_<id опции>_hint -->
+    <string id="ui_mm_gwd_quests_intro_enabled">
+        <text>Give the task "Go to a trader for new quests"</text>
+    </string>
+    <string id="ui_mm_gwd_quests_intro_enabled_hint">
+        <text>An example of a quest in an addon: at the start of a new game in the normal mode you get a task to go to any trader of your faction for new jobs. It is done by asking a trader "Any jobs?", with no reward; after 14 days it is removed without a fail. Once per game.</text>
+    </string>
+</string_table>

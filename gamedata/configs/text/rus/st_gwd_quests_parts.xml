@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  Строки квеста «Принадлежности к оружию» аддона gwd_quests (русский). Общие строки аддона (вкладка настроек) - в
+  st_gwd_quests.xml, строки каждого квеста - в своём файле st_gwd_quests_<квест>.xml.
+  id начинаются с id аддона и квеста (st_gwd_quests_parts_*, ui_mm_gwd_quests_parts_*). Те же id должны быть в
+  text\eng\: отката на другой язык нет, без строки игра покажет её id.
+  %s подставляет task:text(id, ...) скрипта gwd_quests_parts.script (форматирование как у strformat). Названия оружия и
+  вещей - из inv_name их секций (addons.tasks.item_name), награда - одной строкой (addons.tasks.reward_text). Своей
+  точки у срока и награды нет: точку ставит строка.
+-->
+<string_table>
+    <!-- Задание в ПДА (поля title, descr, ready_descr описания задания) -->
+    <!-- Название квеста: заголовок до выдачи (новости черновика) -->
+    <string id="st_gwd_quests_parts_name">
+        <text>Принадлежности к оружию</text>
+    </string>
+    <!-- Заголовок: %s - оружие выдавшего (запомнено при выдаче) -->
+    <string id="st_gwd_quests_parts_title">
+        <text>Принадлежности к оружию: %s</text>
+    </string>
+    <!-- Описание: имя выдавшего, вещь (st_gwd_quests_parts_item_*), сколько осталось времени. Строку цели «вещь: n/N»
+         API дописывает под описанием само -->
+    <string id="st_gwd_quests_parts_descr">
+        <text>%s просил принести: %s. Купите или найдите и отдайте ему лично - сдать можно только ему. Осталось времени: %s.</text>
+    </string>
+    <!-- Вещь варианта (и строка цели): оружие, вещь-образец (самая дешёвая из подходящих) -->
+    <string id="st_gwd_quests_parts_item_scope">
+        <text>прицел к «%s» (подойдёт любой подходящий, например «%s»)</text>
+    </string>
+    <string id="st_gwd_quests_parts_item_silencer">
+        <text>глушитель к «%s» («%s»)</text>
+    </string>
+    <!-- Патроны: сколько пачек, оружие, патронов в пачке, патроны-образец -->
+    <string id="st_gwd_quests_parts_item_ammo">
+        <text>%s полные пачки патронов к «%s» (по %s шт., например «%s»)</text>
+    </string>
+    <!-- Готово к сдаче: имя выдавшего, награда -->
+    <string id="st_gwd_quests_parts_ready">
+        <text>Всё собрано. Отнесите вещь заказчику (%s) - он отмечен на карте. Расчёт: %s.</text>
+    </string>
+    <!-- Имя выдавшего, если его нет в данных задания -->
+    <string id="st_gwd_quests_parts_npc">
+        <text>Сталкер</text>
+    </string>
+    <!-- Диалог работ (offer_text, refuse_text, complete_text, abandon_*) -->
+    <!-- Предложение: вещь, срок, награда -->
+    <string id="st_gwd_quests_parts_job_scope">
+        <text>Слушай, оптики нормальной нет, а без неё на дальней дистанции - как слепой. Принеси мне %s. Сроку - %s. Заплачу %s.</text>
+    </string>
+    <string id="st_gwd_quests_parts_job_silencer">
+        <text>Шумлю я на выходах, всё зверьё и всех соседей распугиваю. Достань мне %s. Сроку - %s. Заплачу %s.</text>
+    </string>
+    <string id="st_gwd_quests_parts_job_ammo">
+        <text>С патронами туго, на следующую вылазку не хватит. Принеси мне %s. Сроку - %s. Заплачу %s.</text>
+    </string>
+    <!-- Отказ при «Берусь»: НПС сменил оружие, и к новому просить нечего -->
+    <string id="st_gwd_quests_parts_refused">
+        <text>Погоди, уже не надо - я ствол сменил. Заходи потом.</text>
+    </string>
+    <!-- Сдача -->
+    <string id="st_gwd_quests_parts_complete">
+        <text>То, что надо! Держи, как договаривались.</text>
+    </string>
+    <string id="st_gwd_quests_parts_abandon_reason">
+        <text>Не найду я твою вещь, извини.</text>
+    </string>
+    <string id="st_gwd_quests_parts_abandon_reply">
+        <text>Ладно, сам поищу.</text>
+    </string>
+    <!-- Новости ПДА. %s - имя выдавшего. Провал: выдавший погиб или пропал (и после «готово»: отдать вещь некому) -->
+    <string id="st_gwd_quests_parts_news_giver_dead">
+        <text>%s погиб или пропал - поручение провалено, отдать вещь некому.</text>
+    </string>
+    <!-- Тихое снятие: срок вышел -->
+    <string id="st_gwd_quests_parts_news_time">
+        <text>Срок вышел - %s больше не ждёт. Поручение снято.</text>
+    </string>
+    <!-- Окно настроек, вкладка gwd_quests. Подпись строки - ui_mm_<id опции>, подсказка - ui_mm_<id опции>_hint -->
+    <string id="ui_mm_gwd_quests_parts_enabled">
+        <text>Предлагать задание «Принадлежности к оружию»</text>
+    </string>
+    <string id="ui_mm_gwd_quests_parts_enabled_hint">
+        <text>Пример квеста в аддоне: рядовой сталкер (не торговец, не лидер, не медик) просит принести вещь к его оружию - прицел, глушитель или пару пачек патронов. Сдать - только ему же. Оплата - деньги чуть выше цены вещи у торговца, иногда с небольшим предметом. Одновременно - до трёх таких поручений, у одного сталкера - не чаще раза в 12 игровых часов. Уже выданные задания не отменяются.</text>
+    </string>
+</string_table>

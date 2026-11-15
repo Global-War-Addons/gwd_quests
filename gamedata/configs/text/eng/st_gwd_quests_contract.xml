@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  Строки квеста «Заказ на поставку» аддона gwd_quests (английский). Те же id, что в text\rus\st_gwd_quests_contract.xml;
+  комментарии к строкам - там. %s подставляет task:text(id, ...) скрипта gwd_quests_contract.script. Заказ и награда
+  подставляются одной строкой каждый (addons.tasks.reward_text) - чисел и имён предметов в строках нет.
+-->
+<string_table>
+    <string id="st_gwd_quests_contract_name">
+        <text>Supply Order</text>
+    </string>
+    <string id="st_gwd_quests_contract_title">
+        <text>Supply Order: %s</text>
+    </string>
+    <string id="st_gwd_quests_contract_giver">
+        <text>the client</text>
+    </string>
+    <string id="st_gwd_quests_contract_descr">
+        <text>%s has ordered: %s. Buy or find the goods and bring them to him - he is marked on the PDA map. Only intact goods are accepted: full ammo boxes, untouched medkits, kits and food. He will not take back goods bought from him. Time left: %s.</text>
+    </string>
+    <string id="st_gwd_quests_contract_obj">
+        <text>%s: %s/%s</text>
+    </string>
+    <string id="st_gwd_quests_contract_ready">
+        <text>The order is ready. Bring it to the client (%s) - he is marked on the map, and only he takes the goods. Payment: %s.</text>
+    </string>
+
+    <string id="st_gwd_quests_contract_job">
+        <text>Supplies are running low. I need: %s. Buy or find them and bring them to me - intact only, no opened boxes or packs. And do not buy them from me: I will not take my own goods back. You have %s. Payment: %s.</text>
+    </string>
+    <string id="st_gwd_quests_contract_refused">
+        <text>Wait, the order is off. Come back later.</text>
+    </string>
+    <string id="st_gwd_quests_contract_complete">
+        <text>Everything is here, thanks. Here is the money for the goods and, as agreed, the artefacts.</text>
+    </string>
+    <string id="st_gwd_quests_contract_turn_in_refuse">
+        <text>That is not my order. Take it to the one who ordered it - %s, he pays.</text>
+    </string>
+    <string id="st_gwd_quests_contract_abandon_reason">
+        <text>The order will not work out, let us call it off.</text>
+    </string>
+    <string id="st_gwd_quests_contract_abandon_reply">
+        <text>Pity. I will find another supplier.</text>
+    </string>
+
+    <string id="st_gwd_quests_contract_news_bought">
+        <text>The client will not take back his own goods: what you bought from him does not count for the order.</text>
+    </string>
+    <string id="st_gwd_quests_contract_news_giver_dead">
+        <text>%s is dead or gone - the order is off, there is nobody to deliver it to.</text>
+    </string>
+    <string id="st_gwd_quests_contract_news_no_target">
+        <text>The order has no client - the order is cancelled.</text>
+    </string>
+    <string id="st_gwd_quests_contract_news_no_order">
+        <text>Nothing to order: the goods are not in the game - the order is cancelled.</text>
+    </string>
+
+    <string id="ui_mm_gwd_quests_contract_enabled">
+        <text>Offer the task "Supply Order"</text>
+    </string>
+    <string id="ui_mm_gwd_quests_contract_enabled_hint">
+        <text>A sample quest in an addon: a medic, a technician or a guide of the faction of the player orders consumables (ammo, medicine, food, repair kits) - bring them to him. Payment: money for the goods and two artefacts. A task already given is not cancelled.</text>
+    </string>
+</string_table>

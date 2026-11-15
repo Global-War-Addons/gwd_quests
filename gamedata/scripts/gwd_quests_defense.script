@@ -1,0 +1,664 @@
+-- gwd_quests_defense - квест «Оборона базы» аддона gwd_quests (пример квестов в аддонах GlobalWar).
+--
+-- План: plans\addon_quests\plan.md, разделы 3а (API), 9.2 (решение разработчика), 10 (идея 1). Справочник API:
+-- wiki\doc\addons\howto\quests.md, раздел «Задания (квесты)» в wiki\doc\addons\lua_api.md.
+--
+-- Что видит игрок:
+--   1. Игрок стоит у своей базы (не дальше NEAR_BASE_DIST метров от её центра). Любой торговец или лидер его группировки
+--      в штатном диалоге «Есть работа?» предлагает «Оборону»: с ближайшей вражеской базы той же локации к нашей базе
+--      выходят пять отрядов. Нет вражеской базы на локации или игрок далеко от своей базы - задание не предлагается.
+--   2. «Берусь» - вражеская база сразу выпускает SQUADS_TOTAL атакующих отрядов, их цель - наша база. Сила отрядов -
+--      та же, с какой группировка врага ходит в свои атаки (sim_squad.get_spawn_section_name).
+--   3. На всех атакующих отрядах - красные метки (red_location; главная метка задания - на ближайшем из них), на нашей
+--      базе - жёлтая (yellow_location). Заголовок «Оборона «<база>»: 2 из 5», под описанием «Атакующие отряды: 2/5».
+--   4. Отряд засчитан, когда его не стало: перебит кем угодно (игроком, гарнизоном, другими отрядами) или пропал из
+--      симуляции. Засчитанный отряд остаётся засчитанным («защёлка»), даже если его id потом достанется другому объекту.
+--   5. Все отряды засчитаны и база по-прежнему наша - задание «готово к сдаче»: метка на ближайшем торговце группировки
+--      (на любой локации), сдать - ЛЮБОМУ торговцу группировки. Награда (таблица REWARD): 40000 и два разных обычных
+--      артефакта среднего ранга - случайные, но выбраны заранее: НПС называет их в предложении.
+--   6. Провал: база перешла другой группировке (или осталась без владельца), игрок сменил группировку, вышли игровые
+--      сутки. Выполненное, но не сданное задание ни срок, ни потеря базы уже не проваливают: оборона удалась.
+--   7. Отмена - у любого торговца или лидера группировки. После провала или отмены задание можно взять снова, после
+--      успешной сдачи - больше никогда (как «Охота»).
+--   8. Заспавненные отряды при отмене и провале НЕ удаляются: они уже часть симуляции и идут на базу дальше. Метки с них
+--      снимает база сама (метки задания живут, пока живо задание). Взял задание снова у той же базы - живые отряды
+--      прошлой выдачи входят в новую, новых выходит только до SQUADS_TOTAL: иначе отменой можно было бы бесконечно
+--      заваливать базу отрядами.
+--
+-- Как устроено. Весь квест - одна таблица def для addons.register_task (API заданий аддонов). Секции в
+-- task_manager.ltx нет: выдачу в диалогах, цели, метки, срок, сдачу, отмену, награду и сейв ведёт база
+-- (gamedata\scripts\gw_tasks.script). Своё у модуля только то, что знает лишь он:
+--   - какую базу защищать и откуда идёт атака (pick_targets) - выбор фиксируется в task.data (сохраняется сам);
+--   - сколько атакующих отрядов выпустить (issue_squads; сам отряд создаёт хелпер базы utils.spawn_attack_squad);
+--   - какой отряд уже уничтожен (latch_squads) - по событию шины squad_on_npc_death и опросом;
+--   - когда база потеряна (поле fail) и когда она «осталась нашей» (done этапа). Смену группировки игрока проверяет
+--     база (fail_if.faction_changed).
+--
+-- Почему атака - это utils.spawn_attack_squad(вражеская база, группировка, наша база). Хелпер базы создаёт отряд так
+-- же, как сама игра создаёт атакующий отряд (sim_smart.spawn_attack_squad - атака по таймеру плагина gw_eoc,
+-- sim_smart.spawn_attack - покупка атаки в диалоге): sim_squad.create_squad(источник, группировка, цель, секция, nil,
+-- 1) - отряд появляется на смарте-источнике, регистрируется в sim_tables.registered_squads своей группировки и
+-- получает цель sim_squad.set_target, дальше его ведёт симуляция, как любой атакующий отряд. Секцию (силу отряда)
+-- выбирает sim_squad.get_spawn_section_name(группировка) - ранг зависит от числа ресурсных смартов группировки, как у
+-- её атак по таймеру; хелпер проверяет, что секция есть в system_ini (иначе nil, "no_section": create_squad без такой
+-- проверки создал бы отряд несуществующей секции), и сообщает о нехватке свободных id (alife.ltx bound_spawn_squads:
+-- nil, "not_created"). Новость об атаке (opts.news) и отряды режима «Последний рубеж» (opts.lastline) квест не
+-- включает: о выходе отрядов он сообщает своей новостью, а лишние отряды сверх SQUADS_TOTAL ему не нужны.
+-- sim_smart.spawn_attack_squad модуль не зовёт: его вызывает плагин по таймеру атаки, он берёт цель из ПДА-приоритетов
+-- или ответа плагина и не принимает цель от вызывающего.
+--
+-- Почему база игрока - «ближайшая к игроку база его группировки не дальше NEAR_BASE_DIST». Радиуса смарта в Lua нет
+-- (зона захвата sim_smart_capture - около 39 м от центра - меньше многих баз: торговец часто стоит дальше). 150 м
+-- от центра смарта покрывают территорию обычной базы и не захватывают соседний смарт.
+--
+-- Крайние случаи:
+--   - вражеских отрядов не вышло ни одного (нет свободных id, нет секции отряда врага, вражеский смарт пропал) -
+--     задание не выдаётся: on_give отменяет выдачу (task:cancel), НПС отвечает refuse_text, строка в логе;
+--   - вышло меньше SQUADS_TOTAL - цель «n/N» считает только вышедшие отряды, строка в логе;
+--   - атакующий отряд сменил цель (симуляция переназначила его) - он всё равно цель задания, метка ведёт к нему;
+--   - отряд осел на другом смарте, а игрок ушёл с локации - sim_garrison_pack упакует его в мета-гарнизон смарта
+--     (отряд-объект удаляется): для задания он пропал и засчитывается - он больше не идёт в атаку. Отряды в пути
+--     (цель ещё не достигнута) не упаковываются;
+--   - отряды заняли базу - провал «base_lost» в ту же проверку задания (0.5-1 с);
+--   - плагин gw_eoc не ответил (владелец неизвестен) - потерей базы это не считается (sim_smart.get_smart_owner_state);
+--   - смарт базы пропал из игры (база, построенная во время игры, снесена) - провал «base_lost»;
+--   - сейв/лоад и переход на другую локацию - всё состояние в task.data (сохраняет база), отряды - обычные объекты
+--     ALife, их id и секции лежат в task.data.
+--
+-- Что показывает (по порядку в файле):
+--   1. правило НПС со списком ролей (givers: торговец или лидер) и отдельные правила сдачи (только торговцы) и отмены;
+--   2. available + черновик task.data: цели выбираются до выдачи, offer_text называет базы, on_accept перепроверяет;
+--   3. спавн отрядов симуляции в on_give и отмену выдачи из on_give (task:cancel), если спавн не удался;
+--   4. данные прошлой выдачи (task.prev_data): живые отряды прошлой попытки входят в новую;
+--   5. этап с целью-счётчиком (count - функция), метками на всех целях со своей подсказкой (hint - функция) и меткой
+--      сверх целей (spots этапа: жёлтая метка на своей базе - пропадает вместе с этапом, когда задание готово);
+--   6. done этапа (база должна остаться нашей); провал только пока задание не готово (fail_when = "active"): своё
+--      условие (fail - база потеряна) и условие базы fail_if.faction_changed (игрок сменил группировку);
+--   7. прогресс по событию шины (events.squad_on_npc_death) и по опросу (on_update раз в UPDATE_PERIOD мс);
+--   8. срок (time_limit), награду таблицей (reward) с артефактами из общего модуля gwd_quests_rewards (выбор - в
+--      черновике task.data, до предложения), опцию окна настроек «предлагать квест».
+--
+-- Логи - utils.debug (видны при запуске с -logs или -dbgdev), строки начинаются с [addon:gwd_quests] defense:.
+-- Весь текст для игрока - id строк из gamedata\configs\text\<язык>\st_gwd_quests_defense.xml.
+
+----------------------------------------------------------------------------------------------------------------------
+-- Имена и числа. Всё, что видно другим скриптам и сейву, начинается с id аддона: так имена не совпадут с именами базы
+-- и других аддонов (имя задания без префикса - предупреждение реестра).
+----------------------------------------------------------------------------------------------------------------------
+local ADDON_ID = "gwd_quests"
+
+-- Имя задания: id задания ПДА и ключ его записи в сейве (m_data.gw_tasks)
+local TASK_ID = "gwd_quests_defense"
+
+-- id цели задания: task:set_progress(OBJ_SQUADS, n). Строка цели под описанием - «Атакующие отряды: n/N»
+local OBJ_SQUADS = "squads"
+
+-- Опция «предлагать квест» на вкладке gwd_quests (вкладку регистрирует gwd_quests_main). Ключ для addons.options.get -
+-- "<вкладка>:<опция>"; галочка хранится в axr_options.ltx, секция [gwd_quests], ключ enable_<id опции>.
+local OPT_TAB = "gwd_quests"
+local OPT_ENABLED_ID = "gwd_quests_defense_enabled"
+local OPT_ENABLED = OPT_TAB .. ":" .. OPT_ENABLED_ID
+
+-- Сколько атакующих отрядов выпускает вражеская база (решение разработчика 9.2)
+local SQUADS_TOTAL = 5
+
+-- Игрок «у своей базы»: не дальше стольких метров от центра смарта базы (см. шапку: почему 150 м)
+local NEAR_BASE_DIST = 150
+
+-- Срок: игровые сутки от выдачи (игровые секунды), только пока задание не готово к сдаче
+local TIME_LIMIT = 24 * 60 * 60
+
+-- Как часто (мс реального времени) проверять атакующие отряды опросом. Гибель последнего бойца отряда ловит событие
+-- squad_on_npc_death, опрос страхует: отряд может пропасть и без смерти бойцов (снят с симуляции), а событие не
+-- приходит при загрузке сейва.
+local UPDATE_PERIOD = 2000
+
+-- Иконка задания в ПДА и в новостях квеста: текстура базы 83x47 «Наезд» (ui_actor_newsmanager_icons.xml)
+local TASK_ICON = "ui_inGame2_Naezd"
+
+-- Метки. Атакующие отряды - red_location, как вражеские цели у других квестов аддона («Зачистка», «Захват»). Своя база -
+-- yellow_location базы (configs\ui\map_spots.xml и map_spots_16.xml): жёлтая пара к red_location - жёлтый значок
+-- на карте ПДА и на миникарте, стрелка у края миникарты. Метку завели в базе для заданий аддонов, скрипты базы её
+-- сами не ставят - с чужими метками она не столкнётся. Своя XML метки не нужна.
+local SQUAD_SPOT = "red_location"
+local BASE_SPOT = "yellow_location"
+
+-- Награда при сдаче - вся в одной таблице: деньги и artefacts разных обычных артефактов ранга rank (список
+-- артефактов и что значит «обычный» - gwd_quests_rewards.script; RANK_MIDDLE = 2 - средний ранг, af_rank секции).
+-- Поменять награду - только здесь: текст предложения и выдача берут её отсюда.
+local REWARD = {money = 40000, artefacts = 2, rank = gwd_quests_rewards.RANK_MIDDLE}
+
+-- Правила НПС (плана 3а.3). "actor" вычисляется в момент проверки - сменил игрок группировку, сменились и НПС.
+-- Предлагают торговцы и лидер группировки (role - список: подходит любая роль из него); отменить можно у них же.
+-- Сдают - любому торговцу группировки (решение разработчика): по этому правилу база сама ставит метку «вернитесь» и на
+-- отряд торговцев на другой локации.
+local GIVERS = {role = {"trader", "leader"}, faction = "actor"}
+local TRADERS = {role = "trader", faction = "actor"}
+
+----------------------------------------------------------------------------------------------------------------------
+-- 1. Помощники
+----------------------------------------------------------------------------------------------------------------------
+local function log(fmt, ...)
+  utils.debug("[addon:" .. ADDON_ID .. "] defense: " .. fmt, ...)
+end
+
+-- Уровень серверного объекта (id уровня по вершине игрового графа) или nil
+local function level_of(se_obj)
+  if not se_obj then
+    return nil
+  end
+  return game_graph():vertex(se_obj.m_game_vertex_id):level_id()
+end
+
+-- Позиция и уровень игрока; nil - нет ALife (главное меню)
+local function actor_place()
+  local sim = alife()
+  local se_actor = sim and sim:actor()
+  if not se_actor then
+    return nil
+  end
+  local pos = db.actor and db.actor:position() or se_actor.position
+  return pos, level_of(se_actor)
+end
+
+-- Владелец смарта и известен ли он. get_smart_owner_state отличает «владельца нет» (nil, true) от «неизвестно»
+-- (nil, false: плагин войны gw_eoc не ответил). Неизвестный владелец не значит ни «база наша», ни «база потеряна».
+-- Запасной путь для старой базы без get_smart_owner_state не нужен: fail_when и utils.spawn_attack_squad, которыми
+-- пользуется квест, есть только в базе с этой функцией.
+local function owner_of(smart_id)
+  return sim_smart.get_smart_owner_state(smart_id)
+end
+
+-- Название группировки для игрока: те же имена, что в подсказке отряда на карте и в редакторе фракций
+local function faction_title(faction)
+  return faction and ui_mm_faction_editor.GetName(faction) or "?"
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 2. Выбор базы и источника атаки
+----------------------------------------------------------------------------------------------------------------------
+
+-- Своя база и вражеская база-источник: {base_id, enemy_base_id, enemy_faction, faction} или nil и причина (в лог).
+--   - своя база - ближайшая к игроку база его группировки на его уровне, не дальше NEAR_BASE_DIST;
+--   - источник - ближайшая к своей базе база того же уровня, чей владелец - враг группировке игрока.
+-- Пока симуляция не готова (utils.level_bases вторым значением вернёт false), выбор не делаем: список баз неполон.
+-- available зовёт это при каждом открытии списка работ подходящего НПС - здесь одна локация и её базы, это дёшево.
+local function pick_targets()
+  local pos, level_id = actor_place()
+  local faction = utils.actor_base_faction()
+  if not pos or not level_id or not faction then
+    return nil, "no actor"
+  end
+  local bases, complete = utils.level_bases(level_id)
+  if not complete then
+    return nil, "the simulation is not initialized"
+  end
+  local near_sqr = NEAR_BASE_DIST * NEAR_BASE_DIST
+  local own, own_d
+  local enemies = {} -- {id, owner} вражеских баз уровня
+  for _, id in ipairs(bases) do
+    local se_smart = alife_object(id)
+    local owner, known = owner_of(id)
+    if se_smart and known and owner then
+      if owner == faction then
+        local d = se_smart.position:distance_to_sqr(pos)
+        if d <= near_sqr and (not own_d or d < own_d) then
+          own, own_d = se_smart, d
+        end
+      elseif gwd_quests_common.faction_owner(owner) and game_relations.is_factions_enemies(owner, faction) then
+        -- Источник - база группировки людей (gwd_quests_common.faction_owner): у мутантов (владелец "monster" - стая
+        -- на смарте) нет секции атакующего отряда (sim_squad.get_spawn_section_name), выдача отменилась бы на «Берусь»
+        enemies[#enemies + 1] = {se = se_smart, owner = owner}
+      end
+    end
+  end
+  if not own then
+    return nil, "no own base within " .. NEAR_BASE_DIST .. " m"
+  end
+  local enemy, enemy_d
+  for _, e in ipairs(enemies) do
+    local d = e.se.position:distance_to_sqr(own.position)
+    if not enemy_d or d < enemy_d then
+      enemy, enemy_d = e, d
+    end
+  end
+  if not enemy then
+    return nil, "no enemy base on the level"
+  end
+  return {base_id = own.id, enemy_base_id = enemy.se.id, enemy_faction = enemy.owner, faction = faction}
+end
+
+-- Артефакты награды (массив секций): при первом вызове gwd_quests_rewards выбирает REWARD.artefacts разных обычных
+-- артефактов ранга REWARD.rank и кладёт их в task.data.reward_artefacts, потом возвращает их же. Зовут её prepare
+-- (черновик до предложения - НПС назовёт их), on_give (выдача кодом без предложения) и reward.items при сдаче.
+local function reward_artefacts(task)
+  return gwd_quests_rewards.task_artefacts(task, REWARD.artefacts, {rank = REWARD.rank})
+end
+
+-- Записать выбор в task.data. До выдачи task.data - черновик следующей выдачи: что положили available / on_accept,
+-- то будет в task.data выданного задания (on_give уже видит это).
+local function prepare(task)
+  local t, why = pick_targets()
+  if not t then
+    log("not offered: %s", tostring(why))
+    return false
+  end
+  local data = task.data
+  data.base_id = t.base_id
+  data.enemy_base_id = t.enemy_base_id
+  data.enemy_faction = t.enemy_faction
+  -- группировка игрока при выдаче: базу защищает она (владелец базы сверяется с ней). Смену группировки игрока
+  -- проваливает база сама: fail_if.faction_changed сравнивает с группировкой, запомненной при выдаче, - той же
+  data.faction = t.faction
+  reward_artefacts(task) -- артефакты награды: выбираются один раз на черновик, offer_text их назовёт
+  return true
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 3. Атакующие отряды
+--
+-- task.data.squads - массив {id = <id отряда>, section = <секция>, faction = <группировка>}: id в сейве может пережить
+-- отряд, а освобождённый id движок может отдать новому объекту - поэтому сверяем ещё и секцию.
+-- task.data.killed - засчитанные отряды: ключ - id строкой, значение - true. Строковые ключи, а не разреженный массив
+-- по id: так таблица гарантированно переживает сохранение.
+----------------------------------------------------------------------------------------------------------------------
+
+-- Отряд жив: объект есть, это отряд той же секции, и в нём есть бойцы
+local function squad_alive(id, section)
+  local se_squad = id and alife_object(id)
+  if not (se_squad and IsSquad(se_squad)) then
+    return false
+  end
+  if section and se_squad:section_name() ~= section then
+    return false
+  end
+  return se_squad:npc_count() > 0
+end
+
+local function squads_of(task)
+  return task.data.squads or {}
+end
+
+local function killed_count(task)
+  local killed = task.data.killed or {}
+  local n = 0
+  for _, s in ipairs(squads_of(task)) do
+    if killed[tostring(s.id)] then
+      n = n + 1
+    end
+  end
+  return n
+end
+
+-- Ещё не засчитанные отряды - цели меток (главная метка задания - ближайший из них, на остальных - red_location)
+local function squads_left(task)
+  local killed = task.data.killed or {}
+  local out = {}
+  for _, s in ipairs(squads_of(task)) do
+    if not killed[tostring(s.id)] then
+      out[#out + 1] = s.id
+    end
+  end
+  return out
+end
+
+-- Защёлка: засчитать отряды, которых больше нет. Засчитанный отряд больше не проверяем. announce - сообщить игроку.
+local function latch_squads(task, announce)
+  local data = task.data
+  data.killed = data.killed or {}
+  local fresh = 0
+  for _, s in ipairs(squads_of(task)) do
+    local key = tostring(s.id)
+    if not data.killed[key] and not squad_alive(s.id, s.section) then
+      data.killed[key] = true
+      fresh = fresh + 1
+      log("attacking squad %s [%s] is gone", key, tostring(s.section))
+    end
+  end
+  local n, total = killed_count(task), #squads_of(task)
+  -- set_progress пересчитывает описание задания: зовём, только когда число изменилось. Последний отряд база объявит
+  -- сама новостью «задание обновлено» (цель выполнена) - своя новость только для промежуточных.
+  if task:progress(OBJ_SQUADS) ~= n then
+    task:set_progress(OBJ_SQUADS, n)
+  end
+  if fresh > 0 and announce and n < total then
+    task:news(task:text("st_gwd_quests_defense_news_killed", n, total))
+  end
+end
+
+-- Выпустить отряды с вражеской базы на нашу. count - сколько нужно; возвращает массив {id, section, faction}
+-- созданных. Каждый отряд - отдельный вызов utils.spawn_attack_squad (обычный отряд, param = 1), своя секция
+-- get_spawn_section_name внутри него: распределение рангов то же, что у атак врага. Отказ хелпера - id nil и причина:
+--   "no_section"             - у этого вызова секции нет: отряд пропускаем (у следующего секция может быть другой),
+--                              предупреждение - одно на выдачу;
+--   "not_created"            - не хватило свободных id: следующие попытки тоже не выйдут - стоп;
+--   "no_smart" / "no_target" - смарта-источника или нашей базы нет: стоп.
+local function spawn_attackers(task, count)
+  local data = task.data
+  local out = {}
+  local faction = data.enemy_faction
+  local no_section = false
+  for i = 1, count do
+    -- третье значение при "no_section" - секция, которой нет в system.ltx (nil - у группировки нет секции атаки)
+    local id, why, why_section = utils.spawn_attack_squad(data.enemy_base_id, faction, data.base_id)
+    local squad = id and alife_object(id)
+    if squad then
+      out[#out + 1] = {id = id, section = squad:section_name(), faction = faction}
+      log("attacking squad %s [%s] from %s to %s", tostring(id), squad:section_name(), tostring(data.enemy_base_id),
+        tostring(data.base_id))
+    elseif why == "no_section" then
+      if not no_section then
+        no_section = true
+        utils.warn("[addon:%s] defense: no squad section of %s (sim_squad.get_spawn_section_name: %s): the squad "
+          .. "is skipped", ADDON_ID, tostring(faction), tostring(why_section))
+      end
+    else
+      utils.warn("[addon:%s] defense: the squad is not created from %s to %s: %s", ADDON_ID,
+        tostring(data.enemy_base_id), tostring(data.base_id), tostring(why))
+      break
+    end
+  end
+  return out
+end
+
+-- Отряды выдачи: живые отряды прошлой выдачи у той же базы (task.prev_data - в on_give ещё доступны) и новые до
+-- SQUADS_TOTAL
+local function issue_squads(task)
+  local data = task.data
+  local squads = {}
+  local prev = task.prev_data
+  if prev and prev.base_id == data.base_id and type(prev.squads) == "table" then
+    local prev_killed = prev.killed or {}
+    for _, s in ipairs(prev.squads) do
+      if not prev_killed[tostring(s.id)] and squad_alive(s.id, s.section) and #squads < SQUADS_TOTAL then
+        squads[#squads + 1] = {id = s.id, section = s.section, faction = s.faction}
+      end
+    end
+    if #squads > 0 then
+      log("%d attacking squad(s) of the previous issue are alive: they go on", #squads)
+    end
+  end
+  local need = SQUADS_TOTAL - #squads
+  if need > 0 then
+    local fresh = spawn_attackers(task, need)
+    if #fresh < need then
+      utils.warn("[addon:%s] defense: %d of %d squads are created", ADDON_ID, #fresh, need)
+    end
+    for _, s in ipairs(fresh) do
+      squads[#squads + 1] = s
+    end
+  end
+  return squads
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 4. База: наша ли ещё
+----------------------------------------------------------------------------------------------------------------------
+
+-- Потеряна ли база: смарта нет, или известный владелец - не группировка выдачи (другая группировка или никто)
+local function base_lost(task)
+  local id = task.data.base_id
+  if not id or not alife_object(id) then
+    return true
+  end
+  local owner, known = owner_of(id)
+  return known and owner ~= task.data.faction
+end
+
+-- База точно наша: владелец известен и это группировка выдачи (условие «выполнено» вместе с целью)
+local function base_held(task)
+  local id = task.data.base_id
+  if not id or not alife_object(id) then
+    return false
+  end
+  local owner, known = owner_of(id)
+  return known and owner == task.data.faction
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 5. Тексты и метки
+----------------------------------------------------------------------------------------------------------------------
+
+-- Название смарта для игрока (то же имя, что на карте ПДА); пусто - смарта нет
+local function smart_title(id)
+  return id and utils.smart_title_by_id(id) or ""
+end
+
+-- Подсказка метки на атакующем отряде: «Атакующий отряд: <группировка>». База зовёт её для каждой метки на каждой
+-- проверке задания - держим её дешёвой (5 записей).
+local function squad_hint(task, id)
+  local faction = task.data.enemy_faction
+  for _, s in ipairs(squads_of(task)) do
+    if s.id == id then
+      faction = s.faction or faction
+      break
+    end
+  end
+  return task:text("st_gwd_quests_defense_squad_hint", faction_title(faction))
+end
+
+local function base_hint(task, id)
+  return task:text("st_gwd_quests_defense_base_hint", smart_title(id))
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 6. Описание задания. Каждое поле - по справочнику (wiki\doc\addons\lua_api.md, «Задания (квесты)»). Функции def база
+-- зовёт защищённо: ошибка в них - строка [addon:gwd_quests] в логе и безопасное значение, игра идёт дальше.
+----------------------------------------------------------------------------------------------------------------------
+local TASK_DEF = {
+  -- Вид в ПДА. Заголовок до выдачи (новости, диалог отмены) - название квеста; после выдачи - база и прогресс: в
+  -- списке «Текущие задания» движок показывает только заголовок.
+  title = function(task)
+    if not task.data.base_id then
+      return "st_gwd_quests_defense_name"
+    end
+    return task:text("st_gwd_quests_defense_title", smart_title(task.data.base_id), killed_count(task),
+      #squads_of(task))
+  end,
+  -- Описание. Строка перевода ставит свою точку после времени («Осталось времени: %s.»), поэтому format_time - с
+  -- {dot = false}: «23 ч. 15 мин», а не «мин..».
+  descr = function(task)
+    local data = task.data
+    return task:text("st_gwd_quests_defense_descr", smart_title(data.enemy_base_id), smart_title(data.base_id),
+      faction_title(data.enemy_faction), addons.tasks.format_time(task:time_left() or TIME_LIMIT, {dot = false}))
+  end,
+  ready_descr = function(task)
+    return task:text("st_gwd_quests_defense_ready_descr", smart_title(task.data.base_id))
+  end,
+  icon = TASK_ICON,
+
+  -- Кто предлагает (торговец или лидер), кому сдавать (только торговец), у кого отменять (у тех же, кто предлагает).
+  -- return_target = "nearest_any": метка «вернитесь» - на ближайшем к игроку из тех, кто принимает сдачу (торговец
+  -- онлайн или отряд торговцев группировки на любой локации), а не на выдавшем: выдать мог и лидер, а ему не сдают.
+  givers = GIVERS,
+  turn_in = TRADERS,
+  cancel = GIVERS,
+  return_target = "nearest_any",
+
+  -- Разовость: после успешной сдачи - больше никогда (repeatable = false, по умолчанию); после провала или отмены -
+  -- снова (retry не задан: true).
+  repeatable = false,
+
+  -- Предлагать, только если опция включена, игрок у своей базы и на локации есть вражеская база. Заодно готовит
+  -- черновик task.data (базы) - его прочитает offer_text. Уже взятое или закрытое задание база не предлагает сама.
+  available = function(task)
+    if not addons.options.get(OPT_ENABLED) then
+      return false
+    end
+    return prepare(task)
+  end,
+
+  -- Реплика НПС с предложением: откуда атака, сколько отрядов, чьи, какую базу держать, награда. Артефакты награды -
+  -- одной подстановкой: addons.tasks.names_text даёт «Медуза» и «Душа» (имена - inv_name секций, «и» - строка базы
+  -- st_gw_task_list_and).
+  offer_text = function(task, npc)
+    local data = task.data
+    if not data.base_id and not prepare(task) then
+      return nil -- выбора нет (не должно быть: available уже проверил) - база возьмёт текст по умолчанию
+    end
+    return task:text("st_gwd_quests_defense_job", smart_title(data.enemy_base_id), SQUADS_TOTAL,
+      faction_title(data.enemy_faction), smart_title(data.base_id), addons.tasks.reward_text({money = REWARD.money}),
+      addons.tasks.names_text(reward_artefacts(task)))
+  end,
+  -- «Берусь»: выбор заново - между предложением и ответом игрок мог отойти, база могла смениться. Нет - отказ:
+  -- задание не выдаётся, НПС отвечает refuse_text.
+  on_accept = function(task, npc)
+    return prepare(task)
+  end,
+  -- Ответ НПС, когда задание не выдано: on_accept вернул false или on_give отменил выдачу (отряды не вышли)
+  refuse_text = "st_gwd_quests_defense_refused",
+
+  -- Задание выдано (из диалога или кодом addons.tasks.give): выбор, если его не сделал диалог, и отряды. Ни одного
+  -- отряда - выдачу отменяем: task:cancel() в on_give завершает выдачу сразу, задания ПДА не будет, give вернёт false
+  -- (в диалоге НПС скажет refuse_text). Задание можно взять снова.
+  on_give = function(task)
+    local data = task.data
+    if not data.base_id then
+      prepare(task)
+    end
+    reward_artefacts(task) -- выдача кодом с готовыми данными (без prepare): артефакты награды выбираем здесь
+    data.killed = {}
+    data.squads = data.base_id and issue_squads(task) or {}
+    log("given: base %s, from %s (%s), %d squad(s)", tostring(data.base_id), tostring(data.enemy_base_id),
+      tostring(data.enemy_faction), #data.squads)
+    if #data.squads == 0 then
+      utils.warn("[addon:%s] defense: no attacking squad: the task is not given", ADDON_ID)
+      task:cancel()
+      return
+    end
+    -- Новость от имени задания: в on_give задания ПДА ещё нет, заголовок база берёт из поля title (данные уже видны)
+    task:news(task:text("st_gwd_quests_defense_news_given", #data.squads, smart_title(data.base_id)))
+  end,
+
+  -- Один этап «оборона». Этап, а не короткая форма objectives: у этапа свои spots - жёлтая метка на базе живёт, пока
+  -- идёт этап, и снимается сама, когда задание готово к сдаче (spots задания висели бы и тогда).
+  stages = {
+    {
+      id = "defend",
+      objectives = {
+        {
+          id = OBJ_SQUADS,
+          text = "st_gwd_quests_defense_obj",
+          -- «Атакующие отряды: n/N» при любом числе (и если вышел один отряд)
+          show_count = true,
+          -- Число - сколько отрядов вышло (известно только после выдачи); прогресс ставит latch_squads
+          count = function(task)
+            return #squads_of(task)
+          end,
+          -- Метки на всех ещё живых отрядах; главная метка задания (стрелка, переход на другую локацию) - на ближайшем
+          target = squads_left,
+          spot = SQUAD_SPOT,
+          hint = squad_hint
+        }
+      },
+      -- Метка сверх целей: своя база. target - функция: id базы известен только после выдачи
+      spots = {
+        {
+          target = function(task)
+            return task.data.base_id
+          end,
+          type = BASE_SPOT,
+          hint = base_hint
+        }
+      },
+      -- Этап закончен, когда все отряды засчитаны И база точно наша (владелец известен). Потерянную базу раньше
+      -- проваливает fail (он проверяется до целей), здесь - защита от «владелец неизвестен» в момент последнего отряда.
+      done = base_held
+    }
+  },
+
+  -- Гибель бойца отряда (событие базы, аргументы - серверные объекты): последний боец отряда-цели - засчитать сразу, не
+  -- дожидаясь опроса. Обработчик зовётся, только пока задание выдано; в «готово к сдаче» засчитывать уже нечего.
+  events = {
+    squad_on_npc_death = function(task, squad, se_npc, killer)
+      if task:status() ~= "active" or not squad or squad:npc_count() > 0 then
+        return
+      end
+      for _, s in ipairs(squads_of(task)) do
+        if s.id == squad.id then
+          -- latch_squads засчитает отряд: npc_count() == 0 - squad_alive ложно
+          latch_squads(task, true)
+          return
+        end
+      end
+    end
+  },
+
+  -- Опрос отрядов (страховка к событию), только пока задание не готово
+  on_update = function(task)
+    latch_squads(task, true)
+  end,
+  update_period = UPDATE_PERIOD,
+  update_when = "active",
+
+  -- Реплики штатных диалогов: сдача, отмена
+  complete_text = "st_gwd_quests_defense_complete",
+  abandon_reason = "st_gwd_quests_defense_abandon_reason",
+  abandon_reply = "st_gwd_quests_defense_abandon_reply",
+
+  -- Срок: сутки, только пока задание не готово
+  time_limit = TIME_LIMIT,
+
+  -- Провал (проверяется до целей, раз в 0.5-1 с) - только пока оборона идёт: fail_when = "active" отключает fail_if и
+  -- fail в состоянии «готово к сдаче» (базу уже отстояли - её потеря или смена группировки потом задание не
+  -- проваливают). Срок (time_limit) и без этого действует только до готовности.
+  fail_when = "active",
+  -- Условие базы: игрок сменил группировку после выдачи - провал с причиной "faction_changed" (проверяется раньше fail)
+  fail_if = {faction_changed = true},
+  -- Своё условие: база потеряна. Строка - причина провала, её получит on_fail.
+  fail = function(task)
+    if base_lost(task) then
+      return "base_lost"
+    end
+    return false
+  end,
+
+  -- Итоги. Новости «задание выполнено / провалено / отменено» база шлёт сама, метки снимает сама. Отряды НЕ удаляем
+  -- ни при каком исходе: они уже часть симуляции.
+  on_fail = function(task, reason)
+    log("failed: %s (%d of %d squads destroyed)", tostring(reason), killed_count(task), #squads_of(task))
+    if reason == "base_lost" then
+      task:news(task:text("st_gwd_quests_defense_news_base_lost", smart_title(task.data.base_id)))
+    end
+  end,
+  on_cancel = function(task, npc)
+    log("cancelled at %s", npc and npc:name() or "nil")
+  end,
+  on_turn_in = function(task, npc)
+    log("turned in to %s", npc and npc:name() or "nil")
+  end,
+
+  -- Награда при сдаче: деньги и артефакты. items - функция: база зовёт её при сдаче, она вернёт массив секций,
+  -- выбранных до выдачи (те, что НПС назвал в предложении). Новости о полученном база пошлёт сама.
+  reward = {money = REWARD.money, items = reward_artefacts},
+  -- Что выдано на деле: given.money, given.items = {[секция] = число} (секции, которых нет в игре, база пропускает)
+  on_reward = function(task, given, npc)
+    local items = {}
+    for section, n in pairs(given.items or {}) do
+      items[#items + 1] = section .. " x" .. n
+    end
+    log("reward: money %s, %s", tostring(given.money), table.concat(items, ", "))
+  end
+}
+
+----------------------------------------------------------------------------------------------------------------------
+-- 7. Регистрация (зовёт on_load точки входа gwd_quests_main, список QUESTS)
+----------------------------------------------------------------------------------------------------------------------
+-- ctx - тот же, что получил on_load точки входа: id, version, type, path, entry. Регистрации идут во время on_load
+-- аддона - их владелец gwd_quests, addon_reload снимет их сам, а состояние идущего задания база сохранит.
+function register(ctx)
+  log("register: version %s", ctx.version)
+
+  -- Опция: подпись - строка ui_mm_<id опции>, подсказка - ui_mm_<id опции>_hint (st_gwd_quests_defense.xml)
+  addons.options.register(OPT_TAB, {id = OPT_ENABLED_ID, typ = "check", default = true})
+
+  -- Старая игра без API заданий: квест пропускаем, остальное аддона работает
+  if not addons.register_task then
+    utils.warn("[addon:%s] defense: addons.register_task is missing (an old version of the game): the quest is skipped",
+      ADDON_ID)
+    return
+  end
+  if not addons.register_task(TASK_ID, TASK_DEF) then
+    utils.warn("[addon:%s] defense: the task %s is not registered (the reason is above)", ADDON_ID, TASK_ID)
+  end
+end

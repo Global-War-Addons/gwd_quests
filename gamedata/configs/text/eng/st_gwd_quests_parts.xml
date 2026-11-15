@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  Strings of the quest "Weapon parts" of the addon gwd_quests (English). The common strings of the addon (the options
+  tab) are in st_gwd_quests.xml, the strings of every quest - in its own file st_gwd_quests_<quest>.xml.
+  The ids start with the ids of the addon and of the quest (st_gwd_quests_parts_*, ui_mm_gwd_quests_parts_*). The same
+  ids must be in text\rus\.
+  %s is filled by task:text(id, ...) of gwd_quests_parts.script (formatted as by strformat). The names of the weapon
+  and of the items come from inv_name of their sections (addons.tasks.item_name), the reward - as one line
+  (addons.tasks.reward_text). The time and the reward have no dot of their own: the string puts it.
+-->
+<string_table>
+    <string id="st_gwd_quests_parts_name">
+        <text>Weapon parts</text>
+    </string>
+    <string id="st_gwd_quests_parts_title">
+        <text>Weapon parts: %s</text>
+    </string>
+    <string id="st_gwd_quests_parts_descr">
+        <text>%s asked you to bring: %s. Buy or find it and hand it to him in person - only he takes it. Time left: %s.</text>
+    </string>
+    <string id="st_gwd_quests_parts_item_scope">
+        <text>a scope for "%s" (any that fits, for example "%s")</text>
+    </string>
+    <string id="st_gwd_quests_parts_item_silencer">
+        <text>a silencer for "%s" ("%s")</text>
+    </string>
+    <string id="st_gwd_quests_parts_item_ammo">
+        <text>%s full boxes of ammo for "%s" (%s rounds each, for example "%s")</text>
+    </string>
+    <string id="st_gwd_quests_parts_ready">
+        <text>Everything is collected. Take it to the client (%s) - he is marked on the map. Payment: %s.</text>
+    </string>
+    <string id="st_gwd_quests_parts_npc">
+        <text>The stalker</text>
+    </string>
+    <string id="st_gwd_quests_parts_job_scope">
+        <text>Listen, I have no decent optics, and at long range I'm as good as blind. Bring me %s. You have %s. I'll pay %s.</text>
+    </string>
+    <string id="st_gwd_quests_parts_job_silencer">
+        <text>I'm too loud out there, I scare off every beast and every neighbour. Get me %s. You have %s. I'll pay %s.</text>
+    </string>
+    <string id="st_gwd_quests_parts_job_ammo">
+        <text>I'm short on ammo, not enough for the next run. Bring me %s. You have %s. I'll pay %s.</text>
+    </string>
+    <string id="st_gwd_quests_parts_refused">
+        <text>Wait, no need anymore - I've changed my gun. Come back later.</text>
+    </string>
+    <string id="st_gwd_quests_parts_complete">
+        <text>Just what I needed! Here you go, as agreed.</text>
+    </string>
+    <string id="st_gwd_quests_parts_abandon_reason">
+        <text>I won't find your thing, sorry.</text>
+    </string>
+    <string id="st_gwd_quests_parts_abandon_reply">
+        <text>Fine, I'll look for it myself.</text>
+    </string>
+    <string id="st_gwd_quests_parts_news_giver_dead">
+        <text>%s is dead or gone - the errand has failed, there is nobody to hand the item over to.</text>
+    </string>
+    <string id="st_gwd_quests_parts_news_time">
+        <text>Time is up - %s is not waiting anymore. The errand is off.</text>
+    </string>
+    <string id="ui_mm_gwd_quests_parts_enabled">
+        <text>Offer the task "Weapon parts"</text>
+    </string>
+    <string id="ui_mm_gwd_quests_parts_enabled_hint">
+        <text>A sample quest of an addon: a rank-and-file stalker (not a trader, a leader or a medic) asks you to bring a part for his weapon - a scope, a silencer or a couple of ammo boxes. Hand it in to him only. Pay - money a bit above the trader's price of the item, sometimes with a small item. Up to three such errands at a time, one stalker - not more often than once in 12 game hours. Tasks already given are not cancelled.</text>
+    </string>
+</string_table>

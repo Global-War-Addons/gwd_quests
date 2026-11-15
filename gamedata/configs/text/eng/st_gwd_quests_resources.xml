@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  Строки квеста «Захват ресурсных точек» аддона gwd_quests (английский). Те же id, что в
+  text\rus\st_gwd_quests_resources.xml: отката на другой язык нет, строку, которой нет в текущем языке, игра покажет её id.
+  %s подставляет task:text(id, ...) скрипта gwd_quests_resources.script.
+-->
+<string_table>
+    <!-- Задание в ПДА (поля title, descr, ready_descr описания задания в gwd_quests_resources.script) -->
+    <string id="st_gwd_quests_resources_name">
+        <text>Seize the Resource Points</text>
+    </string>
+    <!-- %s - локация -->
+    <string id="st_gwd_quests_resources_title">
+        <text>Resource points: %s</text>
+    </string>
+    <!-- %s - локация, %s - ресурсных точек у группировки, %s - осталось времени -->
+    <string id="st_gwd_quests_resources_descr">
+        <text>Bring the marked resource points in %s under the control of the faction. Resources decide what the faction can afford: the more resource points it holds, the more experienced the fighters of its new squads and the more often reinforcements arrive. Resource points the faction holds now: %s. A point counts when our faction becomes its owner: drive the enemy out and let our people take it, or capture it yourself. A counted point stays counted even if it is lost later. Time left: %s.</text>
+    </string>
+    <string id="st_gwd_quests_resources_obj">
+        <text>Resource points under control</text>
+    </string>
+    <!-- %s - название точки -->
+    <string id="st_gwd_quests_resources_point_hint">
+        <text>Capture target: resource point "%s"</text>
+    </string>
+    <string id="st_gwd_quests_resources_ready">
+        <text>The resource points are under the control of the faction. Return to any trader of the faction for the reward.</text>
+    </string>
+
+    <!-- Штатные диалоги работ у торговца или лидера -->
+    <!-- %s - локация, %s - число точек, %s - срок, %s - деньги
+         (addons.tasks.reward_text: «30000 RU»), %s - пачек патронов -->
+    <string id="st_gwd_quests_resources_job">
+        <text>The faction is short of resources, and without them we can't raise strong squads. There are resource points in %s we can take: I'll mark them on your map, %s of them. Bring them under our control, you have %s. Do it and you'll get %s and %s boxes of ammo for your main gun.</text>
+    </string>
+    <string id="st_gwd_quests_resources_refused">
+        <text>Wait... Things have changed: there are no points around to take any more. Come back later.</text>
+    </string>
+    <string id="st_gwd_quests_resources_complete">
+        <text>The points are ours - our squads will be tougher now. Here's your reward.</text>
+    </string>
+    <string id="st_gwd_quests_resources_abandon_reason">
+        <text>I won't take those points.</text>
+    </string>
+    <string id="st_gwd_quests_resources_abandon_reply">
+        <text>Too bad. I'll find someone else - come back in a day, maybe there'll be something else.</text>
+    </string>
+
+    <!-- Новости квеста -->
+    <!-- %s - засчитано, %s - всего -->
+    <string id="st_gwd_quests_resources_news_point">
+        <text>A resource point is under the control of the faction. Points taken: %s of %s.</text>
+    </string>
+    <string id="st_gwd_quests_resources_news_no_targets">
+        <text>There are no resource points around to take: the task is failed.</text>
+    </string>
+
+    <!-- Окно настроек, вкладка gwd_quests -->
+    <string id="ui_mm_gwd_quests_resources_enabled">
+        <text>Offer the task "Seize the Resource Points"</text>
+    </string>
+    <string id="ui_mm_gwd_quests_resources_enabled_hint">
+        <text>An example of a quest in an addon: a trader or the leader of the player's faction offers to bring the resource points near the player under control. The more resource points a faction holds, the stronger its new squads. Can be taken again after a game day. A task already given is not cancelled.</text>
+    </string>
+</string_table>

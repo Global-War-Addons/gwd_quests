@@ -1,0 +1,568 @@
+-- gwd_quests_parts - квест «Принадлежности к оружию» аддона gwd_quests (пример квестов в аддонах GlobalWar).
+--
+-- План: plans\addon_quests\plan.md, раздел 11 (журнал: общий диалог работ и квест №2). Справочник API:
+-- wiki\doc\addons\howto\quests.md (общий диалог работ, роли "regular" / "commander", сдача "giver", fetch и accept,
+-- fail_if.giver_dead = "fail") и раздел «Задания (квесты)» в wiki\doc\addons\lua_api.md.
+--
+-- Что делает. Рядовой сталкер (не торговец, не лидер, не медик и не другой сервисный НПС) в диалоге «Есть работа?»
+-- просит принести вещь к ЕГО оружию: прицел, глушитель или 2-3 пачки патронов. Сдать - только ему же.
+--   - Кто выдаёт: правило givers - роль "regular" (НПС без роли utils.npc_faction_role) и группировка не враг игроку
+--     (relation = "not_enemy"), плюс check: не сюжетный НПС (без story id), живой, не раненый, не зомбированный
+--     (группировка zombied), не нейтральный торговец (группировка trader), не враг игроку лично. Мутанты и враги
+--     с игроком не разговаривают вовсе. Диалог работ: у рядовых НПС симуляции есть штатный dm_sim_ordered_task_dialog
+--     (#include character_dialogs.xml), у остальных - общий диалог базы gw_task_job_dialog (инфопоршень
+--     global_dialogs): задание видно у любого подходящего НПС.
+--   - Оружие НПС - npc:best_weapon(): оружие, которым НПС будет драться (выбор AI движка), даже когда оно убрано за
+--     спину (в лагере у костра active_item() пуст). Нет лучшего - активный предмет. Годится только огнестрел (вид
+--     utils.item_kind: пистолет, ПП, дробовик, винтовка, снайперская, тяжёлое), к которому база знает детали
+--     (utils.weapon_parts).
+--   - Варианты (VARIANTS) - только возможные для ЭТОГО ствола; из возможных - случайный:
+--       scope    - прицел: у оружия есть съёмные прицелы (utils.weapon_parts: "scope") и на стволе прицела сейчас нет
+--                  (weapon_is_scope). Засчитывается любой подходящий: accept - фильтр {for_weapon, kind = "scope"};
+--       silencer - глушитель: он съёмный (silencer_status = 2 - utils.weapon_parts: "silencer") и на стволе его нет
+--                  (weapon_is_silencer);
+--       ammo     - AMMO_PACKS пачек патронов: фильтр {for_weapon, kind = "ammo"} без гранат подствольника
+--                  (grenade_class), засчитываются только полные пачки (ammo_get_count = ammo_box_size; сколько
+--                  патронов в пачке - box_size секции, в тексте).
+--     Ни одного варианта - задания у этого НПС нет.
+--   - Секция оружия запоминается при выдаче (task.data.weapon): НПС сменил ствол - задание считается по прежнему.
+--   - Повторяемость и лимиты (LIMITS): одновременно не больше LIMITS.active таких заданий (по одному слоту задания на
+--     каждое: gwd_quests_parts_1..N - у API одно активное задание на id), у одного НПС - одно задание за раз и не
+--     чаще раза в LIMITS.npc_cooldown игровых часов (от выдачи). НПС предлагает только первый свободный слот - два
+--     одинаковых предложения у него не появляются.
+--   - Срок - TIME_LIMIT (2 игровых дня); вышел - задание снимается тихо (time_limit_action = "remove") с короткой
+--     новостью. Выдавший погиб или пропал - провал giver_dead (fail_if.giver_dead = "fail", как у «Раненого»): в ПДА
+--     задание проваленное, новость базы «Задание провалено» и своя (on_fail). Так и после «готово»: сдать можно только
+--     ему, отдать вещь некому.
+--   - Награда (REWARD) - деньги: цена вещи (cost; прицел - самого дешёвого из подходящих, патроны - самых дешёвых
+--     подходящих за пачку) x pay варианта, округлено до REWARD.round. pay чуть выше множителя, по которому свой
+--     торговец продаёт эти вещи игроку (configs\misc\trade\profiles: sell_weapon_addons - 2, sell_ammo - 1.5):
+--     купил и отнёс - небольшой плюс, нашёл сам - заработал; продать торговцу дешевле в разы (buy_* - 0.2-0.4).
+--     Иногда (REWARD.bonus_chance) - ещё небольшой предмет из REWARD.bonus_items, его называют в предложении.
+--     Для сравнения: «Охота» - 10000 и 3 аптечки за бой с отрядом, «Заказ на поставку» - цена товара x1.5 и два
+--     артефакта. Здесь боя нет: прицел - около 9-15 тыс., глушитель - 1-6 тыс. (редкие дорогие - больше), патроны -
+--     3-10 тыс.
+--
+-- Крайние случаи:
+--   - выдано из кода (addons.tasks.give) без черновика - провал no_target: не к чему приносить;
+--   - сейв/лоад: данные выдачи в task.data (сохраняет база), когда какой НПС выдавал - m_data.gwd_quests_parts
+--     (свои save_state / load_state: правило «раз в N часов» помнит и закончившиеся задания; время -
+--     utils.CTime_to_table; старше перерыва - выбрасывается при сохранении);
+--   - id НПС в истории проверяется по имени объекта: id мог перейти другому объекту (и on_save_objects_skipped).
+--
+-- Что показывает (по порядку в файле):
+--   1. роль "regular" правила НПС, сдачу тому же НПС (turn_in = "giver") и общий диалог работ базы;
+--   2. несколько одновременных заданий одного типа - слоты с одним описанием и правило «первый свободный слот»;
+--   3. fetch с accept-функцией поверх фильтра utils.item_filter ({for_weapon, kind}) - вещи к запомненному стволу;
+--   4. fail_if.giver_dead = "fail" + новость в on_fail; time_limit_action = "remove" + новость в on_cancel по
+--      info().fail_reason;
+--   5. своё состояние модуля в сейве (save_state / load_state / on_save_objects_skipped).
+--
+-- Логи - utils.debug (видны при запуске с -logs или -dbgdev), строки начинаются с [addon:gwd_quests] parts:.
+-- Весь текст для игрока - id строк из gamedata\configs\text\<язык>\st_gwd_quests_parts.xml.
+
+----------------------------------------------------------------------------------------------------------------------
+-- Имена и числа
+----------------------------------------------------------------------------------------------------------------------
+local ADDON_ID = "gwd_quests"
+
+-- Имена заданий-слотов: gwd_quests_parts_1 .. gwd_quests_parts_<LIMITS.active>. Это id заданий ПДА и ключи их записей
+-- в сейве (m_data.gw_tasks): уменьшить LIMITS.active - взятые в лишних слотах задания станут «сиротами» после загрузки.
+local TASK_PREFIX = "gwd_quests_parts_"
+
+-- Опция «предлагать квест» на вкладке gwd_quests: ключ "<вкладка>:<опция>", галочка - в axr_options.ltx
+local OPT_TAB = "gwd_quests"
+local OPT_ENABLED_ID = "gwd_quests_parts_enabled"
+local OPT_ENABLED = OPT_TAB .. ":" .. OPT_ENABLED_ID
+
+-- Лимиты:
+--   active       - сколько таких заданий может идти одновременно (столько слотов-заданий регистрируется). 3: задание
+--                  мелкое, больше - ПДА забивается однотипными поручениями;
+--   npc_cooldown - игровых секунд от выдачи до нового предложения у того же НПС (12 игровых часов: раз за полдня).
+local LIMITS = {active = 3, npc_cooldown = 12 * 60 * 60}
+
+-- Срок: 2 игровых дня до готовности, в игровых секундах; вышел - задание снимается (time_limit_action = "remove")
+local TIME_LIMIT = 2 * 24 * 60 * 60
+
+-- Пачек патронов в варианте ammo: случайно от min до max
+local AMMO_PACKS = {min = 2, max = 3}
+
+-- Иконка задания в ПДА и в новостях (configs\ui\textures_descr\ui_actor_newsmanager_icons.xml)
+local TASK_ICON = "ui_inGame2_Sdelka"
+
+-- Награда: pay - множитель цены (cost) вещи по варианту; round - округление денег; bonus_chance - вероятность
+-- небольшого предмета к деньгам, bonus_items - из чего он выбирается (секции, которых нет в игре, пропускаются).
+local REWARD = {
+  pay = {scope = 2.2, silencer = 2.2, ammo = 1.8},
+  round = 100,
+  bonus_chance = 0.25,
+  bonus_items = {"medkit", "bandage", "antirad", "energy_drink"}
+}
+
+-- Варианты по порядку: id - он же вид предмета (utils.item_kind) и часть id строк (st_gwd_quests_parts_<строка>_<id>)
+local VARIANTS = {"scope", "silencer", "ammo"}
+
+-- Виды огнестрела (utils.item_kind), к которым просят детали; нож ("knife") и прочее - нет
+local FIREARM_KINDS = {pistol = true, smg = true, shotgun = true, rifle = true, sniper_rifle = true, heavy = true,
+  weapon = true}
+
+----------------------------------------------------------------------------------------------------------------------
+-- Состояние модуля (в сейве): кто и когда выдавал - история gwd_quests_common.new_history, ключ сейва
+-- m_data.gwd_quests_parts, записи старше LIMITS.npc_cooldown в сейв не идут
+----------------------------------------------------------------------------------------------------------------------
+local history = gwd_quests_common.new_history("gwd_quests_parts", LIMITS.npc_cooldown)
+
+local function log(fmt, ...)
+  utils.debug("[addon:" .. ADDON_ID .. "] parts: " .. fmt, ...)
+end
+
+local function slot_id(i)
+  return TASK_PREFIX .. i
+end
+
+
+----------------------------------------------------------------------------------------------------------------------
+-- Предметы: цена, имя, детали оружия
+----------------------------------------------------------------------------------------------------------------------
+-- Цена секции (cost > 0) или nil: секции нет в игре, у неё нет имени (inv_name) или цены
+local function section_cost(section)
+  local ini = system_ini()
+  if not ini:section_exist(section) or ini:r_string_ex(section, "inv_name") == nil then
+    return nil
+  end
+  local cost = ini:r_float_ex(section, "cost", 0)
+  return cost > 0 and cost or nil
+end
+
+-- Гранаты подствольника оружия (grenade_class): utils.weapon_parts считает их патронами ("ammo"), а просить их как
+-- «пачки патронов» нельзя
+local function grenade_sections(weapon)
+  local out = {}
+  for _, name in ipairs(alun_utils.parse_list(system_ini(), weapon, "grenade_class")) do
+    if name ~= "" then
+      out[#out + 1] = name
+    end
+  end
+  return out
+end
+
+-- Фильтр предметов варианта для запомненного ствола (utils.item_filter): for_weapon - что подходит к оружию, kind -
+-- вид детали; у патронов - без гранат подствольника. Фильтры кешируются: секции system.ltx в игре не меняются.
+local filters = {}
+
+local function variant_filter(weapon, variant)
+  local key = weapon .. "|" .. variant
+  local f = filters[key]
+  if f == nil then
+    local spec = {for_weapon = weapon, kind = variant}
+    local grenades = variant == "ammo" and grenade_sections(weapon) or {}
+    if #grenades > 0 then
+      spec.exclude = grenades
+    end
+    f = utils.item_filter(spec) or false
+    filters[key] = f
+  end
+  return f or nil
+end
+
+-- Подходящие секции варианта для ствола, самая дешёвая из них и её цена: {sections}, section, cost (nil - ничего)
+local function variant_items(weapon, variant)
+  local pred = variant_filter(weapon, variant)
+  local parts = utils.weapon_parts(weapon)
+  if not (pred and parts) then
+    return nil
+  end
+  local list, best, best_cost = {}, nil, nil
+  for section in pairs(parts) do
+    local cost = section_cost(section)
+    if cost and pred(section) then
+      list[#list + 1] = section
+      if not best_cost or cost < best_cost or (cost == best_cost and section < best) then
+        best, best_cost = section, cost
+      end
+    end
+  end
+  if not best then
+    return nil
+  end
+  table.sort(list)
+  return list, best, best_cost
+end
+
+-- Оружие НПС: best_weapon (лучшее по мнению AI - и убранное за спину), иначе активный предмет. Годится огнестрел с
+-- известными деталями. Возвращает game_object оружия и его секцию или nil
+local function npc_weapon(npc)
+  local wpn = npc:best_weapon() or npc:active_item()
+  local section = wpn and wpn:section()
+  if not section or not FIREARM_KINDS[utils.item_kind(section) or ""] or not utils.weapon_parts(section) then
+    return nil
+  end
+  return wpn, section
+end
+
+-- Вариант возможен для этого ствола (wpn - game_object оружия НПС, section - его секция)
+local function variant_possible(wpn, section, variant)
+  if variant == "scope" and wpn:weapon_is_scope() then
+    return false -- прицел уже стоит
+  end
+  if variant == "silencer" and wpn:weapon_is_silencer() then
+    return false -- глушитель уже стоит
+  end
+  return variant_items(section, variant) ~= nil
+end
+
+-- Возможные варианты для оружия НПС: массив id и секция оружия; nil - оружия нет или вариантов нет
+local function npc_variants(npc)
+  local wpn, section = npc_weapon(npc)
+  if not wpn then
+    return nil
+  end
+  local out = {}
+  for _, v in ipairs(VARIANTS) do
+    if variant_possible(wpn, section, v) then
+      out[#out + 1] = v
+    end
+  end
+  if #out == 0 then
+    return nil
+  end
+  return out, section
+end
+
+-- Пачка полная: патронов в ней столько, сколько в новой (box_size)
+local function full_pack(item)
+  return item:ammo_get_count() >= item:ammo_box_size()
+end
+
+-- Сколько патронов в пачке (box_size секции) - для текста
+local function box_size(section)
+  return math.floor(system_ini():r_float_ex(section, "box_size", 1))
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- НПС: кто может дать задание
+----------------------------------------------------------------------------------------------------------------------
+-- У НПС идёт задание этого квеста (в любом слоте)
+local function npc_has_task(npc_id)
+  for i = 1, LIMITS.active do
+    local info = addons.tasks.info(slot_id(i))
+    if info and info.active and info.giver_id == npc_id then
+      return true
+    end
+  end
+  return false
+end
+
+-- Первый свободный слот (задание не идёт) или nil - идёт уже LIMITS.active заданий
+local function free_slot()
+  for i = 1, LIMITS.active do
+    if addons.tasks.status(slot_id(i)) == "inactive" then
+      return slot_id(i)
+    end
+  end
+  return nil
+end
+
+-- НПС сам по себе может дать задание: не сюжетный, живой, не раненый, не зомбированный и не торговец-бармен, не враг
+-- игроку лично (gwd_quests_common.npc_eligible). Роль ("regular") и отношение группировки (not_enemy) проверяет правило
+-- givers базы
+local ELIGIBLE = {excluded = gwd_quests_common.EXCLUDED_FACTIONS}
+
+local function npc_eligible(npc)
+  return gwd_quests_common.npc_eligible(npc, ELIGIBLE)
+end
+
+-- Этот слот НПС может предложить сейчас: слот - первый свободный, у НПС нет такого задания, перерыв НПС прошёл, НПС
+-- годится и у его оружия есть варианты. Дешёвые проверки - раньше оружия
+local function npc_offers(npc, task)
+  if free_slot() ~= task.id then
+    return false -- предлагается только первый свободный слот: одно предложение у НПС, а не LIMITS.active одинаковых
+  end
+  local id = npc:id()
+  if npc_has_task(id) then
+    return false
+  end
+  if history:on_cooldown(id) then
+    return false
+  end
+  return npc_eligible(npc) and npc_variants(npc) ~= nil
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- Черновик выдачи (task.data до выдачи; при выдаче он становится данными задания)
+----------------------------------------------------------------------------------------------------------------------
+-- Бонус-предмет награды: иногда (REWARD.bonus_chance) - случайный из REWARD.bonus_items, которые есть в игре
+local function pick_bonus()
+  if math.random() >= REWARD.bonus_chance then
+    return nil
+  end
+  local pool = {}
+  for _, section in ipairs(REWARD.bonus_items) do
+    if system_ini():section_exist(section) then
+      pool[#pool + 1] = section
+    end
+  end
+  return #pool > 0 and pool[math.random(1, #pool)] or nil
+end
+
+-- Записать в данные выдачу для НПС: случайный возможный вариант, вещь-образец (самая дешёвая подходящая - по ней
+-- цена и имя в тексте), количество, деньги, бонус. Возвращает false - вариантов нет.
+--   npc_id, npc_name - выдавший (id объекта и имя для текстов); weapon - секция оружия (запоминается);
+--   variant - "scope" | "silencer" | "ammo"; sample - секция-образец; count - сколько нужно (пачек у ammo);
+--   box - патронов в пачке (ammo); money - деньги награды; bonus - секция бонуса или nil
+local function prepare(task, npc)
+  local variants, weapon = npc_variants(npc)
+  if not variants then
+    return false
+  end
+  local variant = variants[math.random(1, #variants)]
+  local _, sample, cost = variant_items(weapon, variant)
+  local count = variant == "ammo" and math.random(AMMO_PACKS.min, AMMO_PACKS.max) or 1
+  local data = task.data
+  data.npc_id = npc:id()
+  data.npc_name = npc:character_name()
+  data.weapon = weapon
+  data.variant = variant
+  data.sample = sample
+  data.count = count
+  data.box = variant == "ammo" and box_size(sample) or nil
+  data.money = math.max(REWARD.round,
+    math.floor(cost * count * REWARD.pay[variant] / REWARD.round + 0.5) * REWARD.round)
+  data.bonus = pick_bonus()
+  return true
+end
+
+-- Черновик годится для этого НПС: его, тот же ствол в руках и вариант всё ещё возможен (текст предложения не прыгает
+-- при повторном вопросе)
+local function draft_ok(task, npc)
+  local data = task.data
+  if data.npc_id ~= npc:id() or not data.variant then
+    return false
+  end
+  local wpn, section = npc_weapon(npc)
+  return wpn ~= nil and section == data.weapon and variant_possible(wpn, section, data.variant)
+end
+
+-- Черновик, который назвал этот НПС (для «Берусь»): его, вариант выбран
+local function draft_named(task, npc)
+  local data = task.data
+  return data.npc_id == npc:id() and data.variant ~= nil
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- Тексты
+----------------------------------------------------------------------------------------------------------------------
+local function weapon_name(task)
+  return addons.tasks.item_name(task.data.weapon)
+end
+
+local function sample_name(task)
+  return addons.tasks.item_name(task.data.sample)
+end
+
+-- Вещь одной строкой по варианту: «прицел к АК-74 (подойдёт любой, например ПСО-1)», «глушитель ...», «3 полные
+-- пачки патронов к ... (по 30 шт., например 5.45x39 ПС)»
+local function item_text(task)
+  local data = task.data
+  local v = data.variant or "scope"
+  if v == "ammo" then
+    return task:text("st_gwd_quests_parts_item_ammo", data.count or 1, weapon_name(task), data.box or 1,
+      sample_name(task))
+  end
+  return task:text("st_gwd_quests_parts_item_" .. v, weapon_name(task), sample_name(task))
+end
+
+-- Награда одной строкой (addons.tasks.reward_text по полю reward): «9900 руб.» или «9900 руб. и Аптечка»
+local reward_text = gwd_quests_common.reward_text
+
+local function npc_name(task)
+  local name = task.data.npc_name
+  return (name and name ~= "") and name or game.translate_string("st_gwd_quests_parts_npc")
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- Цель: одна, fetch с accept-функцией. Вещь проверяется по запомненному стволу (task.data.weapon), не по тому, что
+-- НПС держит сейчас; квестовые, в слоте и на поясе база не засчитывает и не забирает сама. take = "turn_in" (по
+-- умолчанию): при сдаче засчитанные вещи уходят выдавшему
+----------------------------------------------------------------------------------------------------------------------
+local function accept_item(item, task)
+  local data = task.data
+  local pred = data.weapon and data.variant and variant_filter(data.weapon, data.variant)
+  if not (pred and pred(item)) then
+    return false
+  end
+  return data.variant ~= "ammo" or full_pack(item)
+end
+
+local OBJECTIVE = {
+  id = "item",
+  text = function(task)
+    return item_text(task)
+  end,
+  fetch = {accept = accept_item},
+  count = function(task)
+    return task.data.count or 1
+  end
+}
+
+----------------------------------------------------------------------------------------------------------------------
+-- Описание задания (один на все слоты). Функции def база зовёт защищённо: ошибка - строка в логе и безопасное значение
+----------------------------------------------------------------------------------------------------------------------
+local GIVERS = {role = "regular", relation = "not_enemy", check = function(npc, task)
+  return npc_offers(npc, task)
+end}
+
+local TASK_DEF = {
+  -- Заголовок: до выдачи (новости черновика) - название квеста, после - с оружием
+  title = function(task)
+    if task.data.weapon then
+      return task:text("st_gwd_quests_parts_title", weapon_name(task))
+    end
+    return "st_gwd_quests_parts_name"
+  end,
+  icon = TASK_ICON,
+
+  -- Предлагает рядовой сталкер не враждебной группировки (check - см. npc_offers); сдать и отказаться - только ему же
+  givers = GIVERS,
+  turn_in = "giver",
+  cancel = "giver",
+
+  available = function(task)
+    return addons.options.get(OPT_ENABLED) and true or false
+  end,
+
+  -- Реплика НПС: вариант выбирается здесь - его и называем. Срок и награда стоят перед точкой строки
+  offer_text = function(task, npc)
+    if not (draft_ok(task, npc) or prepare(task, npc)) then
+      return nil
+    end
+    return task:text("st_gwd_quests_parts_job_" .. task.data.variant, item_text(task),
+      addons.tasks.format_time(TIME_LIMIT, {dot = false}), reward_text(task))
+  end,
+
+  -- «Берусь»: только на условиях, которые НПС назвал (gwd_quests_common.accept_draft): названный черновик не годится -
+  -- отказ «обстановка изменилась», следующий разговор предложит новые условия; черновика нет - выбор сейчас, нет
+  -- выбора - свой отказ квеста
+  on_accept = function(task, npc)
+    return gwd_quests_common.accept_draft(task, npc, draft_named, draft_ok, prepare,
+      "st_gwd_quests_parts_refused")
+  end,
+
+  -- Выдано: НПС попадает в историю (перерыв LIMITS.npc_cooldown считается от выдачи)
+  on_give = function(task)
+    local data = task.data
+    local id = task:giver_id()
+    history:remember(id)
+    log("given %s: %s for %s: %s x%s, money %s, bonus %s, giver %s", task.id, tostring(data.variant),
+      tostring(data.weapon), tostring(data.sample), tostring(data.count), tostring(data.money), tostring(data.bonus),
+      tostring(id))
+  end,
+
+  descr = function(task)
+    return task:text("st_gwd_quests_parts_descr", npc_name(task), item_text(task),
+      addons.tasks.format_time(task:time_left() or TIME_LIMIT, {dot = false}))
+  end,
+
+  objectives = {OBJECTIVE},
+
+  -- Готово к сдаче: отнести выдавшему (метка «вернитесь» - на нём: return_target по умолчанию)
+  ready_descr = function(task)
+    return task:text("st_gwd_quests_parts_ready", npc_name(task), reward_text(task))
+  end,
+
+  complete_text = "st_gwd_quests_parts_complete",
+  abandon_reason = "st_gwd_quests_parts_abandon_reason",
+  abandon_reply = "st_gwd_quests_parts_abandon_reply",
+
+  -- Срок вышел - снять тихо (без «Задание провалено»). Выдавший погиб или пропал - провал (и после «готово»: сдать
+  -- можно только ему), новость - в on_fail
+  time_limit = TIME_LIMIT,
+  time_limit_action = "remove",
+  fail_if = {giver_dead = "fail"},
+
+  -- Выдано кодом без черновика - приносить не к чему
+  fail = function(task)
+    if not (task.data.weapon and task.data.variant) then
+      return "no_target"
+    end
+    return false
+  end,
+  on_fail = function(task, reason)
+    log("failed %s: %s", task.id, tostring(reason))
+    if reason == "giver_dead" then
+      task:news(task:text("st_gwd_quests_parts_news_giver_dead", npc_name(task)))
+    end
+  end,
+
+  -- Тихое снятие (npc = nil) - только по сроку: почему - в info().fail_reason. Отказ у НПС (npc есть) - без новости
+  on_cancel = function(task, npc)
+    if npc then
+      return
+    end
+    local info = task:info()
+    local reason = info and info.fail_reason
+    log("removed %s: %s", task.id, tostring(reason))
+    if reason == "time" then
+      task:news(task:text("st_gwd_quests_parts_news_time", npc_name(task)))
+    end
+  end,
+
+  -- Награда: деньги (посчитаны в черновике) и иногда небольшой предмет. Новости о них база пошлёт сама
+  reward = {
+    money = function(task)
+      return task.data.money or 0
+    end,
+    items = function(task)
+      return task.data.bonus and {[task.data.bonus] = 1} or nil
+    end
+  },
+
+  -- Повторяемое; после провала и отмены - тоже. Перерыв - у НПС (LIMITS.npc_cooldown), у слота перерыва нет
+  repeatable = true,
+  retry = true
+}
+
+----------------------------------------------------------------------------------------------------------------------
+-- Сейв: история выдач по НПС
+----------------------------------------------------------------------------------------------------------------------
+local function on_save_state(m_data)
+  history:save(m_data)
+end
+
+local function on_load_state(m_data)
+  history:load(m_data)
+end
+
+-- Объекты, пропущенные при загрузке (их аддон выключен): их id свободны - записи по ним больше не наши
+local function on_save_objects_skipped(skipped)
+  history:skipped(skipped)
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- Регистрация
+----------------------------------------------------------------------------------------------------------------------
+-- Слоты регистрируются в on_load (через register точки входа): при загрузке сейва задания ПДА создаются раньше
+-- on_game_start. Описание одно на все слоты - функции получают task своего слота (task.id, task.data)
+function register(ctx)
+  log("register: version %s, slots %s", ctx.version, LIMITS.active)
+
+  -- Опция: подпись - строка ui_mm_<id опции>, подсказка - ui_mm_<id опции>_hint (st_gwd_quests_parts.xml)
+  addons.options.register(OPT_TAB, {id = OPT_ENABLED_ID, typ = "check", default = true})
+
+  if not addons.register_task then
+    utils.warn("[addon:%s] parts: addons.register_task is missing: update the game", ADDON_ID)
+    return
+  end
+  for i = 1, LIMITS.active do
+    addons.register_task(slot_id(i), TASK_DEF)
+  end
+end
+
+-- Движок зовёт on_game_start у всех модулей аддона до загрузки сейва: подписки успевают к load_state. Свои подписки
+-- модуля снимаются при addon_reload сами
+function on_game_start()
+  history:clear()
+  RegisterScriptCallback("save_state", on_save_state)
+  RegisterScriptCallback("load_state", on_load_state)
+  RegisterScriptCallback("on_save_objects_skipped", on_save_objects_skipped)
+end

@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  Строки квеста «Оборона базы» аддона gwd_quests (русский). Общие строки аддона (вкладка настроек) - в
+  st_gwd_quests.xml, строки каждого квеста - в своём файле st_gwd_quests_<квест>.xml: так квесты правятся независимо.
+  Движок читает все text\<язык>\*.xml всех слоёв сам - список файлов не нужен.
+  id начинаются с id аддона и квеста (st_gwd_quests_defense_*, ui_mm_gwd_quests_defense_*): так они не совпадут с
+  чужими и со строками других квестов аддона.
+  Те же id должны быть в text\eng\: отката на другой язык нет, без строки игра покажет её id.
+  %s подставляет task:text(id, ...) скрипта gwd_quests_defense.script (форматирование как у strformat).
+-->
+<string_table>
+    <!-- Задание в ПДА (поля title, descr, ready_descr описания задания в gwd_quests_defense.script) -->
+    <!-- Название квеста: заголовок, пока база не выбрана, и заголовок новостей квеста -->
+    <string id="st_gwd_quests_defense_name">
+        <text>Оборона базы</text>
+    </string>
+    <!-- Заголовок: %s - наша база, %s - уничтожено отрядов, %s - всего отрядов -->
+    <string id="st_gwd_quests_defense_title">
+        <text>Оборона «%s»: %s из %s</text>
+    </string>
+    <!-- Описание: %s - вражеская база, %s - наша база, %s - группировка врага, %s - оставшееся время -->
+    <string id="st_gwd_quests_defense_descr">
+        <text>С базы «%s» на «%s» идут атакующие отряды группировки «%s». Перебейте всех нападающих и удержите базу. Осталось времени: %s.</text>
+    </string>
+    <!-- Готово к сдаче: %s - наша база -->
+    <string id="st_gwd_quests_defense_ready_descr">
+        <text>Нападение на «%s» отбито. Вернитесь за наградой к любому торговцу группировки.</text>
+    </string>
+    <!-- Строка цели под описанием: «Атакующие отряды: 2/5» (число база дописывает сама) -->
+    <string id="st_gwd_quests_defense_obj">
+        <text>Атакующие отряды</text>
+    </string>
+    <!-- Подсказки меток. Отряд: %s - группировка; база: %s - название базы -->
+    <string id="st_gwd_quests_defense_squad_hint">
+        <text>Атакующий отряд: %s</text>
+    </string>
+    <string id="st_gwd_quests_defense_base_hint">
+        <text>Удержать базу «%s»</text>
+    </string>
+
+    <!-- Диалоги (штатные dm_sim_ordered_task_* торговцев и лидеров) -->
+    <!-- Предложение: %s - вражеская база, %s - число отрядов, %s - группировка врага, %s - наша база,
+         %s - деньги (addons.tasks.reward_text: «40000 руб.»), %s - артефакты награды (addons.tasks.names_text: «Душа» и «Выверт») -->
+    <string id="st_gwd_quests_defense_job">
+        <text>Разведка донесла: с базы «%s» к нам выходят %s отрядов группировки «%s». Помоги отбиться: перебей всех и удержи «%s». Заплачу %s и отдам артефакты из запасов базы: %s.</text>
+    </string>
+    <!-- Ответ НПС, если задание не выдано: игрок отошёл от базы, вражеской базы не стало или отряды не вышли -->
+    <string id="st_gwd_quests_defense_refused">
+        <text>Отбой тревоги: похоже, нападения не будет. Загляни позже.</text>
+    </string>
+    <string id="st_gwd_quests_defense_complete">
+        <text>Отбились! Без тебя базу бы не удержали. Держи заслуженное.</text>
+    </string>
+    <string id="st_gwd_quests_defense_abandon_reason">
+        <text>Не удержу я базу, ищите другого.</text>
+    </string>
+    <string id="st_gwd_quests_defense_abandon_reply">
+        <text>Жаль. Будем отбиваться сами.</text>
+    </string>
+
+    <!-- Новости от имени задания (task:news) -->
+    <!-- Выдано: %s - число отрядов, %s - наша база -->
+    <string id="st_gwd_quests_defense_news_given">
+        <text>Атакующие отряды вышли: %s. Цель - «%s».</text>
+    </string>
+    <!-- Отряд уничтожен: %s - уничтожено, %s - всего -->
+    <string id="st_gwd_quests_defense_news_killed">
+        <text>Атакующий отряд уничтожен: %s из %s.</text>
+    </string>
+    <!-- Провал: база потеряна; %s - наша база -->
+    <string id="st_gwd_quests_defense_news_base_lost">
+        <text>База «%s» потеряна.</text>
+    </string>
+
+    <!-- Окно настроек, вкладка gwd_quests (её подпись ui_mm_gwd_quests - в st_gwd_quests.xml). Подпись строки -
+         ui_mm_<id опции>, подсказка - ui_mm_<id опции>_hint (gw_options.script, ui_mm_opt_main.script) -->
+    <string id="ui_mm_gwd_quests_defense_enabled">
+        <text>Предлагать задание «Оборона базы»</text>
+    </string>
+    <string id="ui_mm_gwd_quests_defense_enabled_hint">
+        <text>Пример квеста в аддоне: у своей базы торговец или лидер группировки предлагает отбить нападение - с ближайшей вражеской базы выходят пять отрядов. Уже выданное задание не отменяется.</text>
+    </string>
+</string_table>

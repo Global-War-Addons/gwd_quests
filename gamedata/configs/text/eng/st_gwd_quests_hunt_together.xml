@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  Strings of the quest "Hunting together" of the addon gwd_quests (English). The common strings of the addon (the
+  options tab) are in st_gwd_quests.xml, the strings of every quest - in its own file st_gwd_quests_<quest>.xml.
+  The ids start with the ids of the addon and of the quest (st_gwd_quests_hunt_together_*,
+  ui_mm_gwd_quests_hunt_together_*). The same ids must be in text\rus\.
+  %s is filled by task:text(id, ...) of gwd_quests_hunt_together.script (formatted as by strformat). The point is the
+  title of the smart on the PDA map, the faction - the name from the faction editor, the time -
+  addons.tasks.format_time, the reward - as one line (addons.tasks.reward_text). The time and the reward have no dot of
+  their own: the string puts it.
+-->
+<string_table>
+    <string id="st_gwd_quests_hunt_together_name">
+        <text>Hunting together</text>
+    </string>
+    <string id="st_gwd_quests_hunt_together_title">
+        <text>Hunting together: %s of %s</text>
+    </string>
+    <string id="st_gwd_quests_hunt_together_descr">
+        <text>%s and his squad (%s) are going after a pack of mutants at %s - the pack is marked on the map. The squad moves on its own, but the hunt counts only if you (or your companions) kill at least one mutant or you are near when they die (no farther than %s m). Time left: %s.</text>
+    </string>
+    <string id="st_gwd_quests_hunt_together_descr_joined">
+        <text>%s and his squad (%s) are fighting a pack of mutants at %s. You are in - finish the pack off. Time left: %s.</text>
+    </string>
+    <string id="st_gwd_quests_hunt_together_obj">
+        <text>Mutants of the pack</text>
+    </string>
+    <string id="st_gwd_quests_hunt_together_npc">
+        <text>A stalker</text>
+    </string>
+
+    <string id="st_gwd_quests_hunt_together_job">
+        <text>A pack of mutants has settled at %s, %s head. We're about to clear it out - coming with us? The squad moves on its own; you just stay close or bag at least one of the beasts (you or your companions), or the hunt won't count. We have %s, and I'll pay %s.</text>
+    </string>
+    <string id="st_gwd_quests_hunt_together_refused">
+        <text>Hold on, the pack has moved off. Stand down, some other time.</text>
+    </string>
+    <string id="st_gwd_quests_hunt_together_abandon_reason">
+        <text>Go without me, guys - I can't make it.</text>
+    </string>
+    <string id="st_gwd_quests_hunt_together_abandon_reply">
+        <text>Fine, we'll manage on our own.</text>
+    </string>
+
+    <string id="st_gwd_quests_hunt_together_news_joined">
+        <text>%s: we see you! Now the hunt counts, let's finish the pack.</text>
+    </string>
+    <string id="st_gwd_quests_hunt_together_news_gone">
+        <text>The pack of mutants has left %s - the hunt is off.</text>
+    </string>
+    <string id="st_gwd_quests_hunt_together_news_squad_dead">
+        <text>The squad you were hunting with (%s) is dead.</text>
+    </string>
+    <!-- The squad is removed from the game alive (not dead): the hunt is removed quietly. %s - the name of the giver -->
+    <string id="st_gwd_quests_hunt_together_news_squad_gone">
+        <text>The squad you were hunting with (%s) has left - the hunt is off.</text>
+    </string>
+    <string id="st_gwd_quests_hunt_together_news_no_actor">
+        <text>%s: we managed without you. The hunt doesn't count.</text>
+    </string>
+
+    <string id="ui_mm_gwd_quests_hunt_together_enabled">
+        <text>Offer the task "Hunting together"</text>
+    </string>
+    <string id="ui_mm_gwd_quests_hunt_together_enabled_hint">
+        <text>A sample quest of an addon: a fighter of a squad of your own or a friendly faction resting at a point invites you to a hunt - to clear out a pack of mutants on this level. The squad goes to the mutants on its own, kills by anyone count, but you must take part: kill at least one mutant (you or your companions) or be near in the fight. Pay - money by the size of the pack, sometimes an artefact too. One squad asks not more often than once a day. If the spawn of mutants is off in the game options, the task is not offered. Tasks already given are not cancelled.</text>
+    </string>
+</string_table>

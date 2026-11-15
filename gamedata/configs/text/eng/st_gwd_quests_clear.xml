@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  Строки квеста «Зачистка вражеских баз» аддона gwd_quests (английский), модуль gwd_quests_clear.script.
+  Те же id, что в text\rus\st_gwd_quests_clear.xml. %s подставляет task:text(id, ...) / strformat в порядке аргументов.
+-->
+<string_table>
+    <!-- Реплика торговца с предложением (диалог «Есть работа?»): локация, число баз, срок, пачки патронов -->
+    <string id="st_gwd_quests_clear_offer">
+        <text>The enemies hold bases at %s: %s. Drive them out within %s - you get a gun from my stock and %s boxes of ammo for it. Any trader of the faction will give you the reward.</text>
+    </string>
+    <!-- Дописывается к предложению и к описанию, если на целевых базах стоят лидеры: число лидеров, дней за каждого -->
+    <string id="st_gwd_quests_clear_leaders">
+        <text>Leaders at the bases: %s (+%s days to the time limit for each).</text>
+    </string>
+    <!-- Заголовок задания в ПДА: сколько баз зачищено, сколько всего -->
+    <string id="st_gwd_quests_clear_title">
+        <text>Clearing bases: %s of %s</text>
+    </string>
+    <!-- Описание: название локации с целями, оставшееся время -->
+    <string id="st_gwd_quests_clear_descr">
+        <text>The enemies hold bases at %s - drive them out. A base counts as soon as its owner is no longer an enemy of your faction: you, your allies or neutrals took it, or it is empty. A base that counts stays counted even if the enemy comes back. The enemy bases are marked on the PDA map. The reward is at any trader of your faction. Time left: %s.</text>
+    </string>
+    <!-- Строка цели под описанием: база допишет «: n/N» -->
+    <string id="st_gwd_quests_clear_obj">
+        <text>Enemy bases</text>
+    </string>
+    <!-- Подсказка метки на целевой базе: %s - название базы (поле hint цели - функция) -->
+    <string id="st_gwd_quests_clear_base_hint">
+        <text>Enemy base "%s": clear it</text>
+    </string>
+    <!-- Описание, когда все базы зачищены -->
+    <string id="st_gwd_quests_clear_ready_descr">
+        <text>All the enemy bases are cleared. Return to any trader of your faction for the reward - the nearest one is marked on the map.</text>
+    </string>
+    <!-- Дописывается к описанию выше, если метка «вернитесь» не на локации игрока (торговцев группировки здесь нет) -->
+    <string id="st_gwd_quests_clear_no_trader">
+        <text>There are no traders of your faction at this location: turn the task in to a trader of your faction at another location.</text>
+    </string>
+    <!-- Реплика торговца при сдаче -->
+    <string id="st_gwd_quests_clear_complete">
+        <text>I hear there are fewer enemy bases around. Here is a gun and ammo for it - you earned it.</text>
+    </string>
+    <!-- Отмена у торговца: реплика игрока и ответ торговца -->
+    <string id="st_gwd_quests_clear_abandon_reason">
+        <text>Those bases are too much for me. I give up the clearing.</text>
+    </string>
+    <string id="st_gwd_quests_clear_abandon_reply">
+        <text>Too bad. We will manage without you.</text>
+    </string>
+    <!-- Новость ПДА о зачищенной базе: сколько зачищено, сколько всего -->
+    <string id="st_gwd_quests_clear_news_cleared">
+        <text>An enemy base is cleared: %s of %s.</text>
+    </string>
+
+    <!-- Окно настроек, вкладка gwd_quests. Подпись строки - ui_mm_<id опции>, подсказка - ui_mm_<id опции>_hint -->
+    <string id="ui_mm_gwd_quests_clear_enabled">
+        <text>Offer the task "Clearing enemy bases"</text>
+    </string>
+    <string id="ui_mm_gwd_quests_clear_enabled_hint">
+        <text>An example of a quest in an addon: the traders of your faction offer the task ("Any jobs?") if the current or the nearest location has enemy bases. The time limit is 3 days plus 2 days for each leader at the target bases. It can be turned in once per game; after a fail or a cancel the task can be taken again. Switching it off does not cancel a task already taken.</text>
+    </string>
+</string_table>

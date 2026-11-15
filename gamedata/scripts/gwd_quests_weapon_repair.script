@@ -1,0 +1,914 @@
+-- gwd_quests_weapon_repair - квест «Починить оружие» аддона gwd_quests (пример квестов в аддонах GlobalWar).
+--
+-- План: plans\addon_quests\plan.md, раздел 12 (журнал: «Починить оружие»). Справочник API: wiki\doc\addons\howto\quests.md
+-- (общий диалог работ, правила НПС функцией, цели с target / hint, fail, награда функциями) и раздел «Задания (квесты)»
+-- в wiki\doc\addons\lua_api.md.
+--
+-- Что делает. Свой или дружественный сталкер в диалоге «Есть работа?» просит отнести механику и починить ЕГО оружие.
+-- «Берусь» - НПС отдаёт игроку своё текущее оружие (тот же объект, id запоминается) в плохом состоянии. Игрок чинит
+-- как хочет - у механика или сам ремнаборами - и возвращает ТО ЖЕ оружие в 100% состоянии. Сдать - только выдавшему.
+--   - Кто выдаёт: правило givers - группировка игрока или дружественная (relation = "friend"), плюс check: не сюжетный
+--     (story id), живой, не раненый, не зомбированный и не нейтральный торговец-бармен (группировка trader), не напарник
+--     игрока, не враг игроку лично (gwd_quests_common.npc_eligible); роль - любая, кроме механика (механики и техники -
+--     utils.npc_faction_role / get_npc_trade_role: "mechanic") и лидера группировки (свои квесты и своё оружие лидера не
+--     отдаются «сбегать к механику»). Задания у НПС симуляции - в штатном диалоге работ, у остальных - в общем
+--     (gw_task_job_dialog).
+--   - Оружие НПС (npc_weapon): активный предмет, иначе best_weapon, иначе слоты 3 и 2 - первое, что годится: огнестрел
+--     (utils.item_kind: пистолет, ПП, дробовик, винтовка, снайперская, тяжёлое), не квестовое (quest_item), без story id
+--     (уникальное / сюжетное), с ценой (cost > 0: по ней механик считает ремонт - inventory_upgrades.how_much_repair) и не
+--     из списка NOT_REPAIRABLE (механик не чинит: inventory_upgrades.can_repair_item - гаусс-винтовка).
+--   - Выдача (on_give): то же оружие уходит игроку (npc:transfer_item), состояние - плохое: было не выше BAD.max -
+--     остаётся, иначе случайное BAD.min..BAD.max. НПС с ним больше не воюет - для него это безвредно; апгрейды уходят
+--     вместе с оружием, а патроны магазина остаются у НПС пачками (unload_to_npc), как и патроны в его рюкзаке. Нет у НПС запасного ствола (другой
+--     огнестрел в инвентаре, к которому у него есть патроны: get_ammo_total) - ему выдаётся ПМ (PM.weapons, первая
+--     существующая секция: в GW это wpn_pm_bas, секции w_pm_bas нет - так называется файл) и PM.ammo_packs пачек к нему.
+--     id выданного - в task.data.pm (с именем объекта: id мог перейти другому объекту).
+--   - Цель - одна, done-опрос (живая: latch = false): оружие у игрока и состояние >= REPAIRED. Где оружие сейчас (locate):
+--     у игрока - строка цели «состояние N%»; иначе - «заберите: лежит на земле / у <имя> / на теле <имя> / в тайнике», и
+--     метка цели на самом оружии (на земле - по его id, и офлайн) или на владельце инвентаря (parent_id серверного
+--     объекта: тайник, ящик, НПС, труп; цепочка владельцев - метка за текущим). Выбросил и подобрал, продал торговцу и
+--     выкупил - не провал.
+--   - Провал: объект оружия исчез (alife_object(id) нет или под id другой объект - секция / имя не те: удалил сборщик
+--     мусора, торговец списал при пополнении ассортимента...) - причина "lost", новость «Оружие утеряно», выдавший
+--     больше не друг игроку (личное отношение НПС к игроку понижается до нейтрала - make_neutral; врага и нейтрала не
+--     трогает; НПС офлайн - когда выйдет в онлайн) и больше никогда не даёт этот квест (lost_by). Выдавший погиб или
+--     пропал - провал giver_dead (оружие остаётся у игрока, ПМ - на теле: это теперь лут НПС). Срок TIME_LIMIT -
+--     провал "time" с новостью, оружие остаётся у игрока, отношение не меняется.
+--   - Отмена - только у выдавшего и только с оружием в инвентаре (правило cancel - функция): оружие уходит НПС, ПМ
+--     удаляется. Оружия нет при себе - отказаться нельзя (от провала «утеряно» отменой не уйти).
+--   - Сдача - только выдавшему и только с готовым оружием (правило turn_in - функция, проверяет оружие в момент
+--     диалога): оружие уходит НПС (on_turn_in), выданный ПМ и его патроны удаляются (on_end: НПС жив, оружие ему
+--     вернулось, ПМ у него) - без ПМ НПС берёт в руки своё оружие (лучшее, что у него есть).
+--   - Как отремонтировано (track):
+--       у механика - движок (CUIActorMenu::RepairEffect_CurItem, xray-16\src\xrGame\ui\UIActorMenu_script.cpp) зовёт
+--         inventory_upgrades.effect_repair_item(секция, состояние): db.actor:give_money(-цена) - событие движка
+--         actor_on_money_change(новые деньги, -цена) приходит синхронно, ДО того, как движок ставит предмету
+--         SetCondition(1.0). Модуль в обработчике (окно механика: actor_menu.get_mode() == 3, деньги убыли)
+--         запоминает «ожидание» {цена, время}, а на ближайшей проверке задания (track) видит: состояние ЭТОГО id
+--         выросло до 1.0 (MECH_COND) за PENDING_TTL мс после списания - ремонт у механика за эту цену. Апгрейд тоже
+--         списывает деньги в этом окне, но состояния не меняет - ожидание просто истекает; следующее списание сначала
+--         разрешает прежнее ожидание (track) - цены ремонта и апгрейда не путаются. Движок без события
+--         (addons.has_engine_event) - тот же расчёт по разнице db.actor:money() между проверками в окне механика;
+--       сам - состояние выросло без ожидания (ремнабор: ui_itm_repair.script, obj:set_condition).
+--     master (в task.data) - последний ремонт до 100% сделан механиком; spent - сколько игрок заплатил механикам за ЭТО
+--     оружие за время задания (сумма всех ремонтов у механика, и в смешанном случае).
+--   - Награда (REWARD): base = cost секции x REWARD.pay (в пределах min..max, округление до round) и иногда (item_chance)
+--     одна мелочь (еда, медикамент или пачка патронов к этому оружию) - её называют в предложении. Чинил механик
+--     (master): base + бонус мастера (base x master_bonus) + возмещение spent; реплика «работа мастера». Чинил сам:
+--     base x self_pay + spent (если часть ремонта всё же была у механика); реплика сдержанная. Ремонт у механика
+--     стоит cost x (1 - состояние)^2 x 1.35 (inventory_upgrades.how_much_repair): на 0.25-0.5 - 0.34..0.76 цены
+--     оружия, без возмещения квест был бы убыточен. Возмещается ровно уплаченное за ЭТО оружие во время задания -
+--     заработать на возмещении нельзя (испортил ствол дороже - больше заплатил, столько же и вернули).
+--   - Повтор: одно активное задание (один id), после любого конца - пауза COOLDOWN, у одного НПС - не чаще раза в
+--     NPC_COOLDOWN (от выдачи; история в сейве модуля), потерявший оружие НПС больше не предлагает.
+--
+-- Крайние случаи:
+--   - сейв/лоад: всё о выдаче - в task.data (числа, строки, bool; без userdata и CTime); id оружия и ПМ сверяются с
+--     секцией и именем объекта; история НПС, «потерявшие» и отложенный нейтрал - m_data.gwd_quests_weapon_repair и
+--     m_data.gwd_quests_weapon_repair_npcs (свои save_state / load_state, время - utils.CTime_to_table);
+--   - механик с функцией «отдать в ремонт на время» (mm_options enable_mechanic_feature, сюжетные механики:
+--     inventory_upgrades.lend_item_for_repair) держит оружие у себя - метка на механике «оружие у <имя>», не провал;
+--   - события npc_on_item_take / actor_on_item_take модуль не использует (движок шлёт их и за собственный инвентарь НПС
+--     при выходе в онлайн, и при спавне) - где оружие, решает parent_id серверного объекта;
+--   - выдано из кода (addons.tasks.give) без черновика или НПС не в онлайне - провал no_weapon сразу.
+--
+-- Что показывает (по порядку в файле):
+--   1. правила turn_in / cancel функциями (сдача и отказ - по состоянию предмета в момент диалога) и return_target
+--      функцией (метка «вернитесь» на выдавшем и офлайн);
+--   2. цель с done (latch = false), target и hint функциями - метка ходит за предметом;
+--   3. событие движка в events задания (actor_on_money_change) + опрос - «отремонтировано у механика за N»;
+--   4. complete_text функцией - реплика по тому, как выполнено; награда функциями от данных выдачи;
+--   5. объекты задания (task:spawn_object с parent и cleanup = false) с уборкой по условию в on_end;
+--   6. личное отношение НПС к игроку (force_set_goodwill) с отложенным применением в онлайне.
+--
+-- Логи - utils.debug (видны при запуске с -logs или -dbgdev), строки начинаются с [addon:gwd_quests] weapon_repair:.
+-- Весь текст для игрока - id строк из gamedata\configs\text\<язык>\st_gwd_quests_weapon_repair.xml.
+
+----------------------------------------------------------------------------------------------------------------------
+-- Имена и числа
+----------------------------------------------------------------------------------------------------------------------
+local ADDON_ID = "gwd_quests"
+
+-- Имя задания: id задания ПДА и ключ его записи в сейве (m_data.gw_tasks)
+local TASK_ID = "gwd_quests_weapon_repair"
+
+-- Опция «предлагать квест» на вкладке gwd_quests: ключ "<вкладка>:<опция>", галочка - в axr_options.ltx
+local OPT_TAB = "gwd_quests"
+local OPT_ENABLED_ID = "gwd_quests_weapon_repair_enabled"
+local OPT_ENABLED = OPT_TAB .. ":" .. OPT_ENABLED_ID
+
+local HOUR = 60 * 60
+local DAY = 24 * HOUR
+
+-- Срок: 2 игровых дня до готовности (у механика ремонт мгновенный, «отдать на время» - 25 игровых минут)
+local TIME_LIMIT = 2 * DAY
+
+-- Пауза после любого конца (сдача, провал, отмена) до нового предложения у кого-либо: 3 игровых часа
+local COOLDOWN = 3 * HOUR
+
+-- Один НПС предлагает не чаще раза в 2 игровых дня (от выдачи)
+local NPC_COOLDOWN = 2 * DAY
+
+-- Иконка задания в ПДА и в новостях (configs\ui\textures_descr\ui_actor_newsmanager_icons.xml)
+local TASK_ICON = "ui_inGame2_Sdelka"
+
+-- Состояние при выдаче: не выше max - как было, иначе случайное min..max
+local BAD = {min = 0.25, max = 0.5}
+
+-- «100%»: движок не чинит у механика предмет с состоянием выше 0.99 (CUIActorMenu::TryRepairItem), ремнаборы
+-- работают до repair_max_condition = 0.99 (configs\misc\items\toolkits.ltx) - то, что выше 0.99, починить уже нечем
+local REPAIRED = 0.99
+
+-- Ремонт у механика ставит состояние ровно 1.0 (RepairEffect_CurItem: SetCondition(1.0f))
+local MECH_COND = 0.999
+
+-- Рост состояния меньше этого - не ремонт (погрешность float)
+local COND_EPS = 0.001
+
+-- Сколько мс реального времени списание денег в окне механика ждёт роста состояния оружия
+local PENDING_TTL = 5000
+
+-- Режим окна механика (апгрейд / ремонт) у actor_menu.get_mode(): 3 = mmUpgrade
+local MENU_UPGRADE = 3
+
+-- ПМ для НПС без запасного ствола: первая существующая секция и пачек патронов к ней (первый ammo_class)
+local PM = {weapons = {"wpn_pm_bas", "wpn_pm"}, ammo_packs = 2}
+
+-- Награда:
+--   pay, min, max, round - деньги: cost секции оружия x pay, в пределах min..max, округление до round;
+--   master_bonus         - доля base сверху за ремонт у механика (бонус мастера);
+--   self_pay             - доля base, если до 100% довёл сам;
+--   item_chance, items   - вероятность одной мелочи к деньгам и из чего она (плюс пачка патронов к этому оружию -
+--                          первый ammo_class); секции, которых нет в игре, пропускаются
+local REWARD = {
+  pay = 0.15,
+  min = 1500,
+  max = 15000,
+  round = 100,
+  master_bonus = 0.5,
+  self_pay = 0.7,
+  item_chance = 0.35,
+  items = {"bread", "conserva", "medkit", "bandage"}
+}
+
+-- Виды огнестрела (utils.item_kind); нож и прочее - нет
+local FIREARM_KINDS = {pistol = true, smg = true, shotgun = true, rifle = true, sniper_rifle = true, heavy = true,
+  weapon = true}
+
+-- Секции, которые механик не чинит (inventory_upgrades.can_repair_item)
+local NOT_REPAIRABLE = {pri_a17_gauss_rifle = true}
+
+-- Роли, которые квест не дают (utils.npc_faction_role)
+local EXCLUDED_ROLES = {mechanic = true, leader = true}
+
+-- Личное отношение «нейтрал»: force_set_goodwill(0) - личное + отношение группировки к игроку = 0. Ранг и репутация в
+-- GW отношения не меняют (rank_relations / reputation_relations - нули, configs\creatures\game_relations.ltx), итог 0 -
+-- середина нейтрала (attitude_neutal_threshold -1000 .. attitude_friend_threshold 1000)
+local NEUTRAL_GOODWILL = 0
+
+local function log(fmt, ...)
+  utils.debug("[addon:" .. ADDON_ID .. "] weapon_repair: " .. fmt, ...)
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- Состояние модуля (в сейве):
+--   history  - кто и когда выдавал (gwd_quests_common.new_history, m_data.gwd_quests_weapon_repair);
+--   lost_by  - [id НПС] = имя объекта: его оружие игрок потерял - квест он больше не даёт;
+--   neutral  - [id НПС] = имя объекта: понизить до нейтрала, когда выйдет в онлайн.
+-- lost_by и neutral - m_data.gwd_quests_weapon_repair_npcs.
+----------------------------------------------------------------------------------------------------------------------
+local history = gwd_quests_common.new_history("gwd_quests_weapon_repair", NPC_COOLDOWN)
+local NPCS_KEY = "gwd_quests_weapon_repair_npcs"
+local lost_by = {}
+local neutral = {}
+
+-- Не в сейве (секунды): списание в окне механика {paid, at}; деньги на прошлой проверке (движок без события)
+local pending = nil
+local last_money = nil
+local money_event = nil
+
+----------------------------------------------------------------------------------------------------------------------
+-- Оружие
+----------------------------------------------------------------------------------------------------------------------
+local function round_to(v, step)
+  return math.floor(v / step + 0.5) * step
+end
+
+-- Секция оружия годится в квест (или nil): огнестрел с ценой, не квестовое, механик чинит
+local function weapon_section(wpn)
+  local section = wpn and wpn:section()
+  if not section or NOT_REPAIRABLE[section] then
+    return nil
+  end
+  if not FIREARM_KINDS[utils.item_kind(section) or ""] then
+    return nil
+  end
+  if system_ini():r_float_ex(section, "cost", 0) <= 0 then
+    return nil
+  end
+  if addons.tasks.is_quest_item(section) or get_object_story_id(wpn:id()) ~= nil then
+    return nil
+  end
+  return section
+end
+
+-- Текущее оружие НПС: активный предмет, лучшее по мнению AI (и убранное за спину), слоты 3 и 2 - первое годное.
+-- game_object и секция или nil
+local function npc_weapon(npc)
+  local candidates = {npc:active_item(), npc:best_weapon(), npc:item_in_slot(3), npc:item_in_slot(2)}
+  for i = 1, 4 do
+    local wpn = candidates[i]
+    local section = weapon_section(wpn)
+    if section then
+      return wpn, section
+    end
+  end
+  return nil
+end
+
+-- Есть ли у НПС другой огнестрел (кроме except_id), к которому есть патроны (в магазине или в инвентаре)
+local function has_spare(npc, except_id)
+  local found = false
+  npc:iterate_inventory(function(owner, item)
+    if not found and item:id() ~= except_id and FIREARM_KINDS[utils.item_kind(item:section()) or ""] then
+      found = (item:get_ammo_total() or 0) > 0
+    end
+  end, npc)
+  return found
+end
+
+-- Разрядить оружие НПС перед передачей игроку: патроны магазина остаются у НПС пачками в его инвентаре. Скриптовый
+-- wpn:unload_magazine() (CScriptGameObject::UnloadMagazine) зовёт CWeaponMagazined::UnloadMagazine(false) - патроны
+-- просто исчезают, поэтому сколько и каких было, модуль читает до разрядки (get_ammo_in_magazine, секция текущего типа
+-- weapon_get_ammo_section(get_ammo_type())) и создаёт их у НПС сам: alife():create_ammo(секция, ..., id НПС, n) - не
+-- больше box_size в пачке (иначе движок падает на THROW). В режиме подствольника текущий магазин - гранаты: так же
+-- уходят НПС. Второй магазин (гранаты подствольника, когда оружие в обычном режиме) из Lua не виден - остаётся в
+-- оружии; у НПС он обычно пуст (сталкеры подствольник не заряжают). НПС стреляет (hammer_is_clutched) - движок не
+-- разряжает: оружие уходит заряженным, патронов НПС не прибавляется. Вернувшееся пустое оружие НПС заряжает сам из
+-- своих патронов. Возвращает, сколько патронов отдано НПС
+local function unload_to_npc(wpn, npc)
+  local n = wpn:get_ammo_in_magazine() or 0
+  if n <= 0 then
+    return 0
+  end
+  local ini = system_ini()
+  local ammo = wpn:weapon_get_ammo_section(wpn:get_ammo_type())
+  if not ammo or ammo == "" or not ini:section_exist(ammo) then
+    return 0
+  end
+  wpn:unload_magazine()
+  if (wpn:get_ammo_in_magazine() or 0) > 0 then
+    return 0
+  end
+  local box = math.max(1, math.floor(ini:r_float_ex(ammo, "box_size", n)))
+  local sim = alife()
+  local left = n
+  while left > 0 do
+    local k = math.min(box, left)
+    sim:create_ammo(ammo, npc:position(), npc:level_vertex_id(), npc:game_vertex_id(), npc:id(), k)
+    left = left - k
+  end
+  return n
+end
+
+-- Первая существующая секция ПМ и её патроны (первый ammo_class) или nil
+local function pm_sections()
+  local ini = system_ini()
+  for _, section in ipairs(PM.weapons) do
+    if ini:section_exist(section) then
+      local ammo = alun_utils.parse_list(ini, section, "ammo_class")[1]
+      return section, (ammo and ini:section_exist(ammo)) and ammo or nil
+    end
+  end
+  return nil
+end
+
+-- Объект оружия задания по id - тот же (секция и имя совпадают) или nil
+local function weapon_se(data)
+  local id = data.weapon_id
+  local se = type(id) == "number" and alife_object(id)
+  if not se or se:section_name() ~= data.weapon or (data.weapon_obj and se:name() ~= data.weapon_obj) then
+    return nil
+  end
+  return se
+end
+
+-- Онлайн-объект оружия задания (game_object) или nil
+local function weapon_object(data)
+  local se = weapon_se(data)
+  local wpn = se and level.object_by_id(se.id)
+  return (wpn and wpn:section() == data.weapon) and wpn or nil
+end
+
+-- Имя персонажа: онлайн - character_name объекта, офлайн - серверного (cse_alife_trader_abstract)
+local function character_name(id, se)
+  local st = db.storage[id]
+  local npc = st and st.object
+  if npc then
+    return npc:character_name()
+  end
+  return se and se.character_name and se:character_name() or ""
+end
+
+-- Где оружие: "gone" (объекта нет), "actor", "ground" (метка - на нём), "npc" / "corpse" (имя владельца), "stash"
+-- (тайник, ящик). Второе значение - id объекта метки, третье - имя владельца
+local function locate(data)
+  local se = weapon_se(data)
+  if not se then
+    return "gone"
+  end
+  local pid = se.parent_id
+  if pid == 0 then
+    return "actor"
+  end
+  local owner = (pid ~= nil and pid ~= MAX_U16_TYPE_SIZE) and alife_object(pid) or nil
+  if not owner then
+    return "ground", se.id
+  end
+  if IsStalker(owner) then
+    return owner:alive() and "npc" or "corpse", pid, character_name(pid, owner)
+  end
+  return "stash", pid
+end
+
+-- Состояние оружия у игрока (0..1) или nil - не у игрока / не в онлайне
+local function actor_condition(data)
+  if locate(data) ~= "actor" then
+    return nil
+  end
+  local wpn = weapon_object(data)
+  return wpn and wpn:condition() or nil
+end
+
+local function weapon_ready(data)
+  local c = actor_condition(data)
+  return c ~= nil and c >= REPAIRED
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- Ремонт: у механика или сам (см. шапку)
+----------------------------------------------------------------------------------------------------------------------
+local function menu_mode()
+  return actor_menu and actor_menu.get_mode and actor_menu.get_mode() or 0
+end
+
+local function money_event_ok()
+  if money_event == nil then
+    money_event = addons.has_engine_event and addons.has_engine_event("actor_on_money_change") == true or false
+  end
+  return money_event
+end
+
+local function weapon_name(task)
+  return addons.tasks.item_name(task.data.weapon)
+end
+
+local function npc_name(task)
+  local name = task.data.npc_name
+  return (name and name ~= "") and name or game.translate_string("st_gwd_quests_weapon_repair_npc")
+end
+
+-- Сверить состояние оружия с прошлой проверкой: рост до 1.0 за PENDING_TTL после списания в окне механика - ремонт у
+-- механика за эту цену (spent, master = true), иначе рост - ремнабором (master = false). Оружие не в онлайне - ничего
+-- (прежнее состояние ждёт). Зовут on_update, обработчик списания, complete_text и награда (сдача - сразу после ремонта)
+local function track(task)
+  local data = task.data
+  if not data.weapon_id then
+    return
+  end
+  local tg = time_global()
+  if not money_event_ok() and db.actor then
+    local m = db.actor:money()
+    if last_money and m < last_money and menu_mode() == MENU_UPGRADE then
+      pending = {paid = last_money - m, at = tg}
+    end
+    last_money = m
+  end
+  local wpn = weapon_object(data)
+  if not wpn then
+    return
+  end
+  local c = wpn:condition()
+  local last = data.last_cond or c
+  if c > last + COND_EPS then
+    local p = pending
+    if p and tg >= p.at and tg - p.at <= PENDING_TTL and c >= MECH_COND then
+      data.spent = (data.spent or 0) + p.paid
+      data.master = true
+      data.mech_repairs = (data.mech_repairs or 0) + 1
+      log("repaired by a mechanic: %s (%s) %.3f -> %.3f for %s, spent %s", tostring(data.weapon_id), data.weapon, last, c,
+        tostring(p.paid), tostring(data.spent))
+      task:news(task:text("st_gwd_quests_weapon_repair_news_master", weapon_name(task), p.paid, npc_name(task)))
+    else
+      data.master = false
+      data.kit_repairs = (data.kit_repairs or 0) + 1
+      log("repaired by the player: %s %.3f -> %.3f", tostring(data.weapon_id), last, c)
+    end
+    pending = nil
+  end
+  data.last_cond = c
+end
+
+-- Деньги игрока изменились (событие движка): списание в окне механика - ждём роста состояния оружия. Прежнее
+-- ожидание сначала разрешается (track): ремонт и следующий апгрейд в одном окне не путаются
+local function on_money_change(task, new_money, delta)
+  money_event = true
+  track(task)
+  if type(delta) == "number" and delta < 0 and menu_mode() == MENU_UPGRADE then
+    pending = {paid = -delta, at = time_global()}
+  end
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- НПС: кто может дать задание, отношение после потери оружия
+----------------------------------------------------------------------------------------------------------------------
+local ELIGIBLE = {excluded = gwd_quests_common.EXCLUDED_FACTIONS, no_companions = true}
+
+-- Запись [id] = имя таблицы lost_by / neutral всё ещё про тот же объект
+local function same_object(list, id)
+  local name = list[id]
+  local se = name and alife_object(id)
+  return se ~= nil and se:name() == name
+end
+
+local function npc_offers(npc, task)
+  local id = npc:id()
+  if history:on_cooldown(id) or same_object(lost_by, id) then
+    return false
+  end
+  if EXCLUDED_ROLES[utils.npc_faction_role(npc) or ""] then
+    return false
+  end
+  return gwd_quests_common.npc_eligible(npc, ELIGIBLE) and npc_weapon(npc) ~= nil
+end
+
+-- Понизить личное отношение НПС к игроку до нейтрала (только если он сейчас друг). npc - game_object, если уже есть.
+-- true - сделано или не нужно (НПС мёртв, пропал, id у другого объекта); false - НПС не в онлайне, ждать
+local function make_neutral(id, name, npc)
+  local se = alife_object(id)
+  if not se or se:name() ~= name or not IsStalker(se) or not se:alive() then
+    return true
+  end
+  if not npc then
+    local st = db.storage[id]
+    npc = st and st.object
+  end
+  if not npc or not db.actor then
+    return false
+  end
+  if npc:relation(db.actor) == game_object.friend then
+    npc:force_set_goodwill(NEUTRAL_GOODWILL, db.actor)
+    log("%s (%s) is not a friend of the player any more", name, tostring(id))
+  end
+  return true
+end
+
+-- НПС вышел в онлайн: отложенный нейтрал
+local function on_npc_net_spawn(npc)
+  local id = npc and npc:id()
+  if id and neutral[id] and make_neutral(id, neutral[id], npc) then
+    neutral[id] = nil
+  end
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- Черновик выдачи (task.data до выдачи; при выдаче он становится данными задания)
+----------------------------------------------------------------------------------------------------------------------
+-- Деньги базы по цене оружия
+local function base_money(section)
+  local cost = system_ini():r_float_ex(section, "cost", 0)
+  return math.min(REWARD.max, math.max(REWARD.min, round_to(cost * REWARD.pay, REWARD.round)))
+end
+
+-- Мелочь к деньгам: иногда (item_chance) одна из REWARD.items или пачка патронов к этому оружию
+local function pick_item(section)
+  if math.random() >= REWARD.item_chance then
+    return nil
+  end
+  local ini = system_ini()
+  local pool = {}
+  for _, s in ipairs(REWARD.items) do
+    if ini:section_exist(s) then
+      pool[#pool + 1] = s
+    end
+  end
+  local ammo = alun_utils.parse_list(ini, section, "ammo_class")[1]
+  if ammo and ini:section_exist(ammo) then
+    pool[#pool + 1] = ammo
+  end
+  return #pool > 0 and pool[math.random(1, #pool)] or nil
+end
+
+-- Черновик для НПС: его текущее оружие (id, секция), деньги, мелочь. Тот же НПС с тем же оружием - прежний черновик
+-- (текст предложения не прыгает). false - оружия нет
+local function prepare(task, npc)
+  local wpn, section = npc_weapon(npc)
+  if not wpn then
+    return false
+  end
+  local data = task.data
+  if data.npc_id == npc:id() and data.weapon_id == wpn:id() and data.money then
+    return true
+  end
+  for k in pairs(data) do
+    data[k] = nil
+  end
+  data.npc_id = npc:id()
+  data.npc_name = npc:character_name()
+  data.weapon_id = wpn:id()
+  data.weapon = section
+  data.money = base_money(section)
+  data.item = pick_item(section)
+  return true
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- Выдача, возврат оружия, уборка ПМ
+----------------------------------------------------------------------------------------------------------------------
+local function online_npc(id)
+  local st = id and db.storage[id]
+  return st and st.object or nil
+end
+
+-- ПМ и патроны НПС без запасного ствола: объекты задания (cleanup = false - убирает on_end по условию)
+local function give_pm(task, npc_id)
+  local pm, ammo = pm_sections()
+  if not pm then
+    log("no pistol section for the giver %s", tostring(npc_id))
+    return
+  end
+  local list = {}
+  local se = task:spawn_object(pm, nil, {parent = npc_id, cleanup = false})
+  if se then
+    list[#list + 1] = {id = se.id, name = se:name()}
+  end
+  for _ = 1, ammo and PM.ammo_packs or 0 do
+    local a = task:spawn_object(ammo, nil, {parent = npc_id, cleanup = false})
+    if a then
+      list[#list + 1] = {id = a.id, name = a:name()}
+    end
+  end
+  task.data.pm = list
+  log("the giver %s got %s and %d box(es) of %s", tostring(npc_id), pm, #list - 1, tostring(ammo))
+end
+
+-- Отдать оружие от игрока выдавшему (сдача, отмена): true - отдано
+local function return_weapon(task, npc)
+  local data = task.data
+  local wpn = weapon_object(data)
+  if not (wpn and npc and locate(data) == "actor") then
+    return false
+  end
+  db.actor:transfer_item(wpn, npc)
+  news_manager.relocate_item(db.actor, "out", data.weapon, 1)
+  data.returned = true
+  return true
+end
+
+-- Удалить выданный ПМ и патроны, если они всё ещё у НПС (id и имя - те же)
+local function remove_pm(task)
+  local data = task.data
+  local n = 0
+  for _, o in ipairs(data.pm or {}) do
+    local se = alife_object(o.id)
+    if se and se:name() == o.name and se.parent_id == data.npc_id then
+      if not task:release(o.id) then
+        alife_release(se, true)
+      end
+      n = n + 1
+    end
+  end
+  data.pm = nil
+  if n > 0 then
+    log("the pistol of the giver %s removed (%d object(s))", tostring(data.npc_id), n)
+  end
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- Тексты
+----------------------------------------------------------------------------------------------------------------------
+local reward_text = gwd_quests_common.reward_text
+
+-- Где оружие одной строкой (для цели и подсказки метки)
+local function where_text(task, kind, name)
+  if kind == "npc" or kind == "corpse" then
+    return task:text("st_gwd_quests_weapon_repair_where_" .. kind, (name and name ~= "") and name or
+      game.translate_string("st_gwd_quests_weapon_repair_npc"))
+  end
+  return task:text("st_gwd_quests_weapon_repair_where_" .. kind)
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- Цель: одна - оружие у игрока в 100% состоянии. Живая (latch = false): испортил, выбросил - снова не выполнена. Метка
+-- - там, где оружие, когда оно не у игрока
+----------------------------------------------------------------------------------------------------------------------
+local OBJECTIVE = {
+  id = "weapon",
+  text = function(task)
+    local data = task.data
+    local kind, _, name = locate(data)
+    if kind == "actor" then
+      local c = actor_condition(data) or data.last_cond or 0
+      return task:text("st_gwd_quests_weapon_repair_obj_repair", weapon_name(task), math.floor(c * 100 + 0.5))
+    end
+    if kind == "gone" then
+      return task:text("st_gwd_quests_weapon_repair_obj_gone", weapon_name(task))
+    end
+    return task:text("st_gwd_quests_weapon_repair_obj_where", weapon_name(task), where_text(task, kind, name))
+  end,
+  done = function(task)
+    return weapon_ready(task.data)
+  end,
+  -- живая цель: done спрашивается и после выполнения (прогресс 1/1 при выполнении база ей не ставит - gw_tasks
+  -- polled_live), done = false - задание назад из «готово»
+  latch = false,
+  target = function(task)
+    local kind, id = locate(task.data)
+    if kind == "actor" or kind == "gone" then
+      return nil
+    end
+    return id
+  end,
+  hint = function(task, id)
+    local kind, _, name = locate(task.data)
+    return task:text("st_gwd_quests_weapon_repair_hint", weapon_name(task), where_text(task, kind, name))
+  end
+}
+
+----------------------------------------------------------------------------------------------------------------------
+-- Правила НПС
+----------------------------------------------------------------------------------------------------------------------
+local function check(npc, task)
+  return npc_offers(npc, task)
+end
+
+-- Своя группировка или дружественная: relation = "friend" правила базы - и то и другое (gw_tasks relation_matches)
+local GIVERS = {relation = "friend", check = check}
+
+-- Сдать - выдавшему, когда оружие при игроке и починено (проверка в момент диалога, а не по прошлой проверке задания)
+local function turn_in_rule(npc, task)
+  return npc:id() == task:giver_id() and weapon_ready(task.data)
+end
+
+-- Отказаться - у выдавшего и только с оружием при себе: его нужно вернуть
+local function cancel_rule(npc, task)
+  return npc:id() == task:giver_id() and locate(task.data) == "actor"
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- Описание задания. Функции def база зовёт защищённо: ошибка - строка в логе и безопасное значение
+----------------------------------------------------------------------------------------------------------------------
+local TASK_DEF = {
+  -- Заголовок: до выдачи - название квеста, после - с оружием
+  title = function(task)
+    if task.data.weapon_id and task.data.weapon then
+      return task:text("st_gwd_quests_weapon_repair_title", weapon_name(task))
+    end
+    return "st_gwd_quests_weapon_repair_name"
+  end,
+  icon = TASK_ICON,
+
+  givers = GIVERS,
+  turn_in = turn_in_rule,
+  cancel = cancel_rule,
+  -- метка «вернитесь» - на выдавшем (и офлайн: по id); правило turn_in - функция, офлайн-НПС база по ней не находит
+  return_target = function(task)
+    return task:giver_id()
+  end,
+
+  available = function(task)
+    return addons.options.get(OPT_ENABLED) and true or false
+  end,
+
+  -- Реплика НПС: оружие и награда выбираются здесь - их и называем. Срок и награда стоят перед точкой строки
+  offer_text = function(task, npc)
+    if not prepare(task, npc) then
+      return nil
+    end
+    return task:text("st_gwd_quests_weapon_repair_job", weapon_name(task),
+      addons.tasks.format_time(TIME_LIMIT, {dot = false}), reward_text(task))
+  end,
+
+  -- «Берусь»: черновик для этого НПС и его нынешнего оружия (сменил ствол - черновик заново)
+  on_accept = function(task, npc)
+    if prepare(task, npc) then
+      return true
+    end
+    return false, "st_gwd_quests_weapon_repair_refused"
+  end,
+
+  -- Выдано: оружие НПС уходит игроку в плохом состоянии, нет запасного - ПМ
+  on_give = function(task)
+    local data = task.data
+    local giver = task:giver_id()
+    history:remember(giver)
+    local npc = online_npc(giver)
+    local wpn, section = nil, nil
+    if npc and data.weapon_id then
+      wpn, section = npc_weapon(npc)
+    end
+    if not (wpn and wpn:id() == data.weapon_id and section == data.weapon) then
+      data.no_weapon = true
+      log("given without the weapon of the giver %s: fails", tostring(giver))
+      return
+    end
+    local c = wpn:condition()
+    if c > BAD.max then
+      c = BAD.min + math.random() * (BAD.max - BAD.min)
+      wpn:set_condition(c)
+    end
+    local se = alife_object(data.weapon_id)
+    data.weapon_obj = se and se:name() or nil
+    data.cond_start = c
+    data.last_cond = c
+    data.spent = 0
+    data.npc_faction = character_community(npc)
+    data.unloaded = unload_to_npc(wpn, npc)
+    npc:transfer_item(wpn, db.actor)
+    news_manager.relocate_item(db.actor, "in", section, 1)
+    if not has_spare(npc, data.weapon_id) then
+      give_pm(task, giver)
+    end
+    log("given: %s (%s) of %s, condition %.2f, unloaded %s, money %s, item %s", tostring(data.weapon_id), section,
+      tostring(giver), c, tostring(data.unloaded), tostring(data.money), tostring(data.item))
+  end,
+
+  descr = function(task)
+    return task:text("st_gwd_quests_weapon_repair_descr", npc_name(task), weapon_name(task),
+      addons.tasks.format_time(task:time_left() or TIME_LIMIT, {dot = false}))
+  end,
+
+  objectives = {OBJECTIVE},
+
+  -- Слежение за ремонтом - на каждой проверке задания (и в «готово»: испортил - снова не готово)
+  on_update = function(task)
+    track(task)
+  end,
+  events = {
+    actor_on_money_change = on_money_change
+  },
+
+  ready_descr = function(task)
+    return task:text("st_gwd_quests_weapon_repair_ready", npc_name(task), reward_text(task))
+  end,
+
+  -- Реплика сдачи: последний ремонт сделал механик - «работа мастера», иначе сдержанно
+  complete_text = function(task, npc)
+    track(task)
+    if task.data.master then
+      return "st_gwd_quests_weapon_repair_complete_master"
+    end
+    return "st_gwd_quests_weapon_repair_complete_self"
+  end,
+  abandon_reason = "st_gwd_quests_weapon_repair_abandon_reason",
+  abandon_reply = "st_gwd_quests_weapon_repair_abandon_reply",
+
+  time_limit = TIME_LIMIT,
+  fail_if = {giver_dead = "fail"},
+
+  -- Выдано без оружия выдавшего; оружие исчезло - утеряно
+  fail = function(task)
+    local data = task.data
+    if not data.weapon_id or data.no_weapon then
+      return "no_weapon"
+    end
+    if locate(data) == "gone" then
+      return "lost"
+    end
+    return false
+  end,
+  on_fail = function(task, reason)
+    local data = task.data
+    log("failed: %s, weapon %s (%s)", tostring(reason), tostring(data.weapon_id), tostring(data.weapon))
+    if reason == "lost" then
+      task:news(task:text("st_gwd_quests_weapon_repair_news_lost", weapon_name(task), npc_name(task)))
+      local id = data.npc_id
+      local se = id and alife_object(id)
+      if se and IsStalker(se) then
+        lost_by[id] = se:name()
+        if not make_neutral(id, se:name()) then
+          neutral[id] = se:name()
+        end
+      end
+    elseif reason == "giver_dead" then
+      task:news(task:text("st_gwd_quests_weapon_repair_news_giver_dead", npc_name(task), weapon_name(task)))
+    elseif reason == "time" then
+      task:news(task:text("st_gwd_quests_weapon_repair_news_time", npc_name(task), weapon_name(task)))
+    end
+  end,
+
+  -- Отказ у выдавшего (npc есть): оружие - ему (правило cancel пускает только с оружием при себе)
+  on_cancel = function(task, npc)
+    if npc and return_weapon(task, npc) then
+      log("cancelled: the weapon %s is back at %s", tostring(task.data.weapon_id), tostring(task.data.npc_id))
+    end
+  end,
+
+  -- Сдача: оружие - выдавшему
+  on_turn_in = function(task, npc)
+    track(task)
+    return_weapon(task, npc)
+  end,
+
+  -- Любой конец: оружие вернулось живому выдавшему - ПМ и патроны к нему удаляются. Иначе ПМ остаётся у НПС (другого
+  -- оружия у него нет) или на его теле
+  on_end = function(task, result)
+    local data = task.data
+    local se = data.npc_id and alife_object(data.npc_id)
+    if data.returned and se and IsStalker(se) and se:alive() then
+      remove_pm(task)
+    end
+    log("end: %s, master %s, spent %s, repairs: mechanic %s, self %s", tostring(result), tostring(data.master),
+      tostring(data.spent), tostring(data.mech_repairs), tostring(data.kit_repairs))
+  end,
+
+  -- Награда: деньги по тому, как отремонтировано, и мелочь, названная в предложении. Новости база пошлёт сама
+  reward = {
+    money = function(task)
+      local data = task.data
+      local base = data.money or 0
+      local spent = data.spent or 0
+      if data.master then
+        return base + round_to(base * REWARD.master_bonus, REWARD.round) + spent
+      end
+      if data.master == false then
+        return round_to(base * REWARD.self_pay, REWARD.round) + spent
+      end
+      return base + spent
+    end,
+    items = function(task)
+      return task.data.item and {[task.data.item] = 1} or nil
+    end
+  },
+  on_reward = function(task, given)
+    log("reward: money %s, item %s", tostring(given and given.money), tostring(task.data.item))
+  end,
+
+  repeatable = true,
+  retry = true,
+  cooldown = COOLDOWN
+}
+
+----------------------------------------------------------------------------------------------------------------------
+-- Сейв: история выдач, «потерявшие» НПС, отложенный нейтрал
+----------------------------------------------------------------------------------------------------------------------
+local function copy_names(t)
+  local out = {}
+  for id, name in pairs(type(t) == "table" and t or {}) do
+    if type(id) == "number" and type(name) == "string" then
+      out[id] = name
+    end
+  end
+  return out
+end
+
+local function on_save_state(m_data)
+  history:save(m_data)
+  m_data[NPCS_KEY] = {lost_by = copy_names(lost_by), neutral = copy_names(neutral)}
+end
+
+local function on_load_state(m_data)
+  history:load(m_data)
+  local saved = m_data[NPCS_KEY]
+  lost_by = copy_names(type(saved) == "table" and saved.lost_by)
+  neutral = copy_names(type(saved) == "table" and saved.neutral)
+end
+
+-- Объекты, пропущенные при загрузке (их аддон выключен): их id свободны - записи по ним больше не наши
+local function on_save_objects_skipped(skipped)
+  history:skipped(skipped)
+  for id in pairs(skipped) do
+    lost_by[id] = nil
+    neutral[id] = nil
+  end
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- Регистрация
+----------------------------------------------------------------------------------------------------------------------
+-- Задание регистрируется в on_load (через register точки входа): при загрузке сейва задание ПДА создаётся раньше
+-- on_game_start
+function register(ctx)
+  log("register: version %s", ctx.version)
+
+  -- Опция: подпись - строка ui_mm_<id опции>, подсказка - ui_mm_<id опции>_hint (st_gwd_quests_weapon_repair.xml)
+  addons.options.register(OPT_TAB, {id = OPT_ENABLED_ID, typ = "check", default = true})
+
+  if not addons.register_task then
+    utils.warn("[addon:%s] weapon_repair: addons.register_task is missing: update the game", ADDON_ID)
+    return
+  end
+  addons.register_task(TASK_ID, TASK_DEF)
+end
+
+-- Движок зовёт on_game_start у всех модулей аддона до загрузки сейва: подписки успевают к load_state. Свои подписки
+-- модуля снимаются при addon_reload сами
+function on_game_start()
+  history:clear()
+  lost_by, neutral = {}, {}
+  pending, last_money, money_event = nil, nil, nil
+  RegisterScriptCallback("save_state", on_save_state)
+  RegisterScriptCallback("load_state", on_load_state)
+  RegisterScriptCallback("on_save_objects_skipped", on_save_objects_skipped)
+  RegisterScriptCallback("npc_on_net_spawn", on_npc_net_spawn)
+end

@@ -1,0 +1,563 @@
+-- gwd_quests_leader - квест лидера «Голова лидера» аддона gwd_quests (пример квестов в аддонах GlobalWar).
+--
+-- План: plans\addon_quests\plan.md, раздел 10 (идея 2), 3а.11, 9.2 (решения разработчика, второй этап). Справочник
+-- API: wiki\doc\addons\howto\quests.md, разделы «Задания (квесты)» и «События для квестов» в wiki\doc\addons\lua_api.md.
+--
+-- Что видит игрок:
+--   1. Лидер группировки игрока в штатном диалоге «Есть работа?» предлагает убить лидера враждебной группировки:
+--      ближайшего к игроку живого лидера врагов (сначала ближайшая по переходам локация, на ней - ближайший отряд).
+--      В реплике - кто цель, на какой он локации, срок и награда. Если живых лидеров у враждебных группировок нет
+--      (все погибли, лидеры выключены при создании игры, враждебных группировок нет) - задание не предлагается.
+--      Нет живого НПС-лидера у группировки игрока (погиб; игрок сам стал лидером - купил лидерство, убил лидера и занял
+--      его место, начал игру лидером) - задание предлагает любой торговец группировки (utils.faction_has_npc_leader).
+--   2. Цель - отряд лидера (<группировка>_sim_squad_leader): на нём главная метка задания, она идёт за отрядом и
+--      ведёт с другой локации. В описании - кто цель, где его отряд сейчас, обе награды и сколько осталось времени.
+--   3. Лидер погиб (событие шины faction_leader_on_death для группировки-цели) - задание «готово к сдаче»:
+--        - убил игрок или боец его отряда-напарника - полная награда;
+--        - убил кто-то другой (чужой отряд, офлайн-бой симуляции, аномалия, выброс) - задание всё равно выполнено,
+--          но награда - половина денег и без артефактов.
+--      Какая награда будет, видно в новости о смерти лидера и в описании «готово к сдаче».
+--   4. Сдача - лидеру группировки игрока; если НПС-лидера нет (погиб, игрок сам стал лидером) - любому торговцу
+--      группировки (как у «Захвата»). Метку «вернитесь» ставит база по тому же правилу - на НПС онлайн или на его
+--      отряде на любой локации.
+--   5. Срок - 5 игровых дней до смерти цели (выполненное, но не сданное задание срок не проваливает).
+--   6. Повтор: после провала или отмены - сразу снова; после сдачи - снова через 2 игровых дня, пока у врагов есть
+--      живые лидеры (каждый лидер погибает один раз за игру - список целей сам собой кончается).
+--
+-- Почему засчитывается любая смерть лидера, а не только от руки игрока. Лидер - один на группировку и погибает один раз
+-- за игру. Если засчитывать только убийство игроком, то смерть лидера в офлайн-бою (игрок к нему ещё не дошёл)
+-- оставила бы задание без цели до конца срока - провал, в котором игрок не виноват. Поэтому: цель достигнута в любом
+-- случае (голова лидера у врага снята), а размер награды зависит от того, чья это работа. Напарники - это отряд,
+-- который идёт с игроком (axr_companions: купленный, данный «Захватом», нанятый), - их убийство засчитывается игроку:
+-- лидера обычно убивают вместе с отрядом, и кто именно сделал последний выстрел, игрок не выбирает.
+--
+-- Как определить «игрок или напарник». Событие faction_leader_on_death даёт killer_id - id убийцы; его проверяет
+-- addons.tasks.is_actor_side: 0 - актор; НПС, чей отряд (поле group_id серверного объекта) в списке напарников
+-- axr_companions.companion_squads, - напарник. nil - убийца неизвестен (аномалия, выброс, гарнизон мета-боя): это «кто-то
+-- другой». Офлайн-бой: убийца - командир отряда-победителя, отряды напарников обычно онлайн рядом с игроком, но если и
+-- офлайн - их командир тоже в списке напарников.
+--
+-- Крайние случаи:
+--   - отряд лидера пропал (переформирован, удалён), а лидер не помечен погибшим - ищем другой отряд лидера той же
+--     группировки (опрос on_update), пока не найден - метки нет, в описании «местоположение неизвестно»;
+--   - смерть лидера пришла без события (флаг погибшего уже стоит, а события задание не видело: например, задание
+--     переподключили через addon_reload в момент смерти) - опрос засчитывает её как «кто-то другой» (половина);
+--   - игрок перешёл в группировку цели - задание проваливается (причина "joined"): убить своего лидера по заказу
+--     вчерашних товарищей - не то, что предлагали. Смена группировки на другую - задание идёт дальше: цель та же,
+--     сдавать - лидеру новой группировки (или её торговцу). После смерти цели провала "joined" уже нет
+--     (fail_when = "active"), но если игрок оказался в группировке убитого лидера («Подстава» делает убийцу её
+--     лидером, или переход после выполнения) - провал "setup": сдавать некому, заказчики считают его предателем;
+--   - отношения группировок поменялись (цель стала нейтральной) - задание идёт дальше: заказ уже принят;
+--   - погиб лидер группировки игрока или игрок сам стал лидером - сообщение, сдача - любому торговцу группировки;
+--   - задание выдано из кода (addons.tasks.give), а живых лидеров у врагов нет - провал с сообщением ("no_target");
+--   - сейв/лоад и переход между локациями - всё состояние в task.data (сохраняет база): группировка-цель, id отряда,
+--     итог (полная/половинная награда).
+--
+-- Что показывает (по порядку в файле):
+--   1. награду в одном месте (REWARD) и её подстановку в текст через %s (addons.tasks.reward_text): заменить награду -
+--      поправить одну таблицу;
+--   2. выбор цели по всем локациям хелперами базы: utils.enemy_leader_squads (отряды живых лидеров врагов) +
+--      addons.tasks.nearest_by_level (ближайшая по переходам локация, на ней - ближайший отряд);
+--   3. одно правило «кто предлагает и кому сдавать»: лидер, а если НПС-лидера нет - торговцы (список спецификаций с
+--      when и хелпер базы utils.faction_has_npc_leader) - как у «Захвата»;
+--   4. цель-объект без числа: objectives с done и target-функцией (метка на отряде), spot = false;
+--   5. событие шины второго этапа faction_leader_on_death (events), «игрок или напарник» - addons.tasks.is_actor_side,
+--      и опрос-страховку (on_update);
+--   6. награду, которая зависит от итога: поля reward - функции fn(task, npc);
+--   7. повтор с перерывом только после сдачи: repeatable = true, cooldown = {completed = ...};
+--   8. условие провала только до выполнения (fail + fail_when = "active");
+--   9. опцию окна настроек «предлагать квест» (вкладка gwd_quests).
+--
+-- Логи - utils.debug (видны при запуске с -logs или -dbgdev), строки начинаются с [addon:gwd_quests] leader:.
+-- Весь текст для игрока - id строк из gamedata\configs\text\<язык>\st_gwd_quests_leader.xml (rus и eng).
+
+----------------------------------------------------------------------------------------------------------------------
+-- Имена и числа. Всё, что видно другим скриптам и сейву, начинается с id аддона: так имена не совпадут с именами базы
+-- и других аддонов (имя задания без префикса - предупреждение реестра).
+----------------------------------------------------------------------------------------------------------------------
+local ADDON_ID = "gwd_quests"
+
+-- Имя задания: id задания ПДА, ключ записи в сейве (m_data.gw_tasks), имя в addons.tasks.*. Секции task_manager.ltx нет.
+local TASK_ID = "gwd_quests_leader"
+
+-- Опция «предлагать квест». Ключ для addons.options.get - "<вкладка>:<опция>"; галочка хранится в axr_options.ltx,
+-- секция [gwd_quests], ключ enable_<id опции>. Вкладку регистрирует gwd_quests_main.
+local OPT_TAB = "gwd_quests"
+local OPT_ENABLED_ID = "gwd_quests_leader_enabled"
+local OPT_ENABLED = OPT_TAB .. ":" .. OPT_ENABLED_ID
+
+-- Игровые секунды: срок (5 дней до смерти цели) и перерыв после успешной сдачи (2 дня)
+local DAY = 24 * 60 * 60
+local TIME_LIMIT = 5 * DAY
+local COOLDOWN_AFTER_TURN_IN = 2 * DAY
+
+-- Сколько колец соседства локаций обходить при выборе цели: с запасом на всю Зону. Не нашлось по переходам (локация
+-- цели не связана с локацией игрока) - берём ближайший отряд по глобальной карте.
+local SEARCH_RINGS = 16
+
+-- Как часто (мс реального времени) проверять отряд-цель и гибель лидеров. Смерть цели ловит событие шины, опрос -
+-- страховка и поиск нового отряда, если прежний пропал.
+local UPDATE_PERIOD = 3000
+
+-- Иконка задания в ПДА и в новостях квеста: текстура 83x47 из configs\ui\textures_descr\ui_actor_newsmanager_icons.xml
+-- («Один выстрел» - задание на устранение одной цели)
+local TASK_ICON = "ui_inGame2_Odin_vistrel"
+
+-- Итог задания (task.data.result): полная награда - лидера убил игрок или его напарник, половинная - кто-то другой
+local RESULT_FULL = "full"
+local RESULT_HALF = "half"
+
+-- Награда - в одном месте: деньги и artefacts разных обычных артефактов ранга rank (RANK_SENIOR = 3 - старший ранг,
+-- af_rank секции; список и что значит «обычный» - gwd_quests_rewards.script). Артефакты выбираются заранее, вместе с
+-- целью (черновик task.data), поэтому реплика лидера называет их по именам. half - доля денег при половинной награде
+-- (артефактов при ней нет). Текст награды для реплик и описания собирает reward_text (ниже, через
+-- addons.tasks.reward_text) из этой же таблицы и подставляет через %s - в строках перевода чисел и списков награды нет,
+-- поэтому, поменяв таблицу, тексты править не нужно.
+local REWARD = {money = 75000, half = 0.5, artefacts = 2, rank = gwd_quests_rewards.RANK_SENIOR}
+
+----------------------------------------------------------------------------------------------------------------------
+-- 1. Помощники: лог, награда, названия для игрока
+----------------------------------------------------------------------------------------------------------------------
+local function log(fmt, ...)
+  utils.debug("[addon:" .. ADDON_ID .. "] leader: " .. fmt, ...)
+end
+
+-- Деньги награды: полная или половинная (округление вниз - целые рубли)
+local function reward_money(full)
+  if full then
+    return REWARD.money
+  end
+  return math.floor(REWARD.money * REWARD.half)
+end
+
+-- Артефакты полной награды (массив секций): при первом вызове gwd_quests_rewards выбирает REWARD.artefacts разных
+-- обычных артефактов ранга REWARD.rank и кладёт их в task.data.reward_artefacts, потом возвращает их же. Зовут её
+-- prepare_target (черновик до предложения - лидер назовёт их), on_give (выдача кодом) и reward.items при сдаче.
+local function reward_artefacts(task)
+  return gwd_quests_rewards.task_artefacts(task, REWARD.artefacts, {rank = REWARD.rank})
+end
+
+-- Текст награды для игрока: «75000 руб., «Грави» и «Снежинка»» / «37500 руб». Собирает его функция базы
+-- addons.tasks.reward_text из таблицы награды: деньги - строка базы st_gw_task_reward_money, предметы массива - имена
+-- из inv_name их секций, части соединяются запятыми и последним «и». Таблицу даём явно, а не reward задания: поля
+-- reward ниже - функции итога (до смерти лидера итога нет, они дали бы половинную награду), а в реплике и описании
+-- нужны обе награды. {dot = false}: строки перевода ставят свою точку после %s («Награда: %s.»), а текст денег
+-- кончается сокращением «руб.» - без этого вышло бы «руб..».
+local function reward_text(task, full)
+  local reward = {money = reward_money(full)}
+  if full then
+    reward.items = reward_artefacts(task)
+  end
+  return addons.tasks.reward_text(reward, task, {dot = false})
+end
+
+-- Название группировки для игрока - то же, что в ПДА и редакторе фракций
+local function faction_title(faction)
+  return faction and ui_mm_faction_editor.GetName(faction) or "?"
+end
+
+-- Имя лидера группировки для игрока: gm_faction_leaders.getLeaderName (сменившийся лидер - из gw_game_state, иначе из
+-- конфига редактора фракций). В конфиге имя пишется через «_» - заменяем на пробелы, как новость базы о смерти лидера.
+local function leader_title(faction)
+  local name = faction and gm_faction_leaders.getLeaderName(faction)
+  if type(name) ~= "string" or name == "" then
+    return game.translate_string("st_gwd_quests_leader_unknown")
+  end
+  return (string.gsub(name, "_", " "))
+end
+
+-- Локация объекта ALife (id уровня) и её название для игрока (имя уровня - это и id строки с переводом)
+local function level_of(se_obj)
+  return game_graph():vertex(se_obj.m_game_vertex_id):level_id()
+end
+
+local function level_title(level_id)
+  local sim = alife()
+  local name = level_id and sim and sim:level_name(level_id)
+  return name and game.translate_string(name) or game.translate_string("st_gwd_quests_leader_unknown")
+end
+
+-- У группировки игрока есть живой НПС-лидер (хелпер базы utils.faction_has_npc_leader; "actor" - группировка игрока
+-- сейчас). Нет его, когда лидер погиб (флаг вкладки группировок ПДА), лидеры выключены при создании игры или лидер -
+-- сам игрок (купил лидерство, убил лидера и занял его место, начал игру лидером).
+local function npc_leader()
+  return utils.faction_has_npc_leader("actor")
+end
+
+local function no_npc_leader()
+  return not npc_leader()
+end
+
+-- Правила НПС (плана 3а.3), как у «Захвата» и «Нового торговца»: есть НПС-лидер - задание предлагает, принимает и
+-- отменяет он; нет НПС-лидера - любой торговец группировки. Одно правило на всё: взял у лидера, а лидер потом погиб
+-- (или игрок сам стал лидером) - сдать можно торговцу. when = fn(task) - условие без НПС: по такому правилу база
+-- ставит метку «вернитесь» и на офлайн-НПС (отряд лидера или торговцев на любой локации).
+local NPC_RULE = {
+  {role = "leader", faction = "actor", when = npc_leader},
+  {role = "trader", faction = "actor", when = no_npc_leader}
+}
+
+----------------------------------------------------------------------------------------------------------------------
+-- 2. Цель - отряд лидера враждебной группировки
+--
+-- Почему отряд, а не НПС лидера: отряд есть и офлайн, его позицию знает симуляция, метка на нём ведёт с любой локации.
+-- Лидер - командир отряда <группировка>_sim_squad_leader (IsLeaderSquad, utils.squad_role(squad) == "leader").
+-- Жив ли сам лидер - флаг ui_pda_factions_tab.leaders[группировка].dead (utils.is_faction_leader_dead): после смерти
+-- лидера в отряде могут остаться охранники, поэтому по отряду о смерти лидера не судим.
+----------------------------------------------------------------------------------------------------------------------
+
+-- Ближайший из отрядов (массив id): addons.tasks.nearest_by_level - сначала ближайшая по переходам локация, где они
+-- есть (utils.nearest_level: кольцо 0 - локация игрока, дальше соседи, до SEARCH_RINGS колец), на ней - ближайший к
+-- игроку (addons.tasks.nearest, глобальная карта); локация не нашлась по переходам - ближайший по глобальной карте из
+-- всех. При равных расстояниях побеждает первый в массиве - поэтому массив отсортирован. Возвращает id отряда или nil.
+local function nearest_squad(ids)
+  return (addons.tasks.nearest_by_level(ids, SEARCH_RINGS))
+end
+
+-- Цель для группировки игрока: группировка-цель и id отряда её лидера; nil - живых лидеров у врагов нет.
+-- utils.enemy_leader_squads(faction) - отряды живых лидеров группировок, враждебных faction: группировки - записи
+-- ui_pda_factions_tab.leaders (у кого вообще бывает лидер) без флага погибшего, отряды <группировка>_sim_squad_leader
+-- с бойцами. Лидеры выключены при создании игры (выбор «без лидеров», как проверяет вкладка группировок ПДА) - пусто.
+-- Возвращает отсортированный массив id и таблицу {[id отряда] = группировка}.
+local function pick_target(faction)
+  local ids, faction_of = utils.enemy_leader_squads(faction)
+  local id = nearest_squad(ids)
+  if not id then
+    return nil
+  end
+  return faction_of[id], id
+end
+
+-- Записать цель в данные задания. До выдачи task.data - черновик следующей выдачи: что положили offer_text / on_accept,
+-- то будет в task.data выданного задания.
+--   faction  - группировка-цель (её лидер должен погибнуть);
+--   squad_id - отряд лидера (метка задания; если отряд пропадёт - ищется другой отряд лидера той же группировки);
+--   leader   - имя лидера на момент выдачи (для текста: после смерти лидера база может переименовать преемника);
+--   result   - итог после смерти лидера: RESULT_FULL / RESULT_HALF (до смерти - nil).
+local function prepare_target(task)
+  local faction, squad_id = pick_target(utils.actor_base_faction())
+  if not faction then
+    return false
+  end
+  local data = task.data
+  data.faction = faction
+  data.squad_id = squad_id
+  data.leader = leader_title(faction)
+  data.result = nil
+  reward_artefacts(task) -- артефакты награды: выбираются один раз на черновик, реплика лидера их назовёт
+  return true
+end
+
+-- Отряд-цель, если он ещё годится: объект есть, это отряд лидера группировки-цели и в нём есть бойцы. Проверка нужна:
+-- id в сейве может пережить отряд, а освобождённый id движок может отдать новому объекту.
+local function target_squad(task)
+  local data = task.data
+  local se_squad = data.squad_id and alife_object(data.squad_id)
+  if se_squad and IsSquad(se_squad) and se_squad:npc_count() > 0 and se_squad.player_id == data.faction and
+    utils.squad_role(se_squad) == "leader" then
+    return se_squad
+  end
+  return nil
+end
+
+-- Где сейчас отряд лидера: название локации или «неизвестно» (отряд не найден)
+local function target_level_title(task)
+  local se_squad = target_squad(task)
+  if not se_squad then
+    return game.translate_string("st_gwd_quests_leader_unknown")
+  end
+  return level_title(level_of(se_squad))
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 3. Смерть лидера: чья это работа и что делать заданию
+----------------------------------------------------------------------------------------------------------------------
+
+-- Записать итог: полная или половинная награда, новость игроку. Цель «убить лидера» выполнится на ближайшей проверке
+-- задания (её done смотрит task.data.result), после неё задание - «готово к сдаче».
+local function set_result(task, full, killer_faction)
+  local data = task.data
+  data.result = full and RESULT_FULL or RESULT_HALF
+  data.killer_faction = killer_faction
+  if full then
+    task:news(task:text("st_gwd_quests_leader_news_dead_full", data.leader, faction_title(data.faction),
+      reward_text(task, true)))
+  else
+    local killer = killer_faction and faction_title(killer_faction) or
+      game.translate_string("st_gwd_quests_leader_killer_unknown")
+    task:news(task:text("st_gwd_quests_leader_news_dead_half", data.leader, faction_title(data.faction), killer,
+      reward_text(task, false)))
+  end
+  log("the leader of %s is dead, killer faction %s: %s reward", tostring(data.faction), tostring(killer_faction),
+    data.result)
+end
+
+-- «Подстава» (gm_faction_leaders_events_after_dead.setup): лидера убил игрок, и игра сделала его своим в группировке
+-- убитого. Сдавать задание пришлось бы её же торговцам или лидеру (правило NPC_RULE смотрит текущую группировку
+-- игрока) - вместо этого провал "setup": заказчики считают игрока предателем. То же, если игрок после выполнения сам
+-- перешёл в группировку цели. Зовётся после итога (событие смерти) и в опросе - он идёт и в состоянии «готово к сдаче».
+-- Провалило - true.
+local function check_setup(task)
+  local data = task.data
+  if data.result == nil or data.faction == nil or data.faction ~= utils.actor_base_faction() then
+    return false
+  end
+  log("the player is now in the faction of the dead leader (%s): failed as a traitor", data.faction)
+  task:fail("setup")
+  return true
+end
+
+-- Событие шины faction_leader_on_death (gm_faction_leaders.mark_leader_dead): один раз на лидера за игру, онлайн и
+-- офлайн. База зовёт обработчик только пока задание активно, первым аргументом - task.
+--   faction        - группировка погибшего лидера;
+--   victim_id      - id погибшего (nil - офлайн-отряд лидера опустел);
+--   killer_id      - id убийцы (0 - актор, nil - неизвестен);
+--   killer_faction - группировка убийцы (nil - неизвестна);
+--   consequence    - последствие смерти (treachery, vassalitet...), здесь не нужно;
+--   offline        - смерть в офлайн-бою симуляции.
+-- Убил игрок или боец его отряда-напарника - addons.tasks.is_actor_side(killer_id): 0 - актор; НПС, чей отряд (поле
+-- group_id серверного объекта) в списке напарников axr_companions; nil (убийца неизвестен) - false.
+local function on_leader_death(task, faction, victim_id, killer_id, killer_faction, consequence, offline)
+  local data = task.data
+  if faction ~= data.faction or data.result ~= nil then
+    return
+  end
+  log("faction_leader_on_death: %s, victim %s, killer %s (%s), offline %s", tostring(faction), tostring(victim_id),
+    tostring(killer_id), tostring(killer_faction), tostring(offline))
+  set_result(task, addons.tasks.is_actor_side(killer_id), killer_faction)
+  -- «Подстава» меняет группировку игрока ещё до события смерти - провал сразу, без «готово к сдаче»
+  check_setup(task)
+end
+
+-- Опрос (on_update раз в UPDATE_PERIOD мс):
+--   - лидер-цель помечен погибшим, а итога нет (событие прошло мимо задания) - засчитываем как «кто-то другой»;
+--   - отряд-цель пропал - ищем другой отряд лидера той же группировки;
+--   - у группировки игрока не стало НПС-лидера (погиб, игрок сам стал лидером) - одно сообщение (сдавать теперь
+--     торговцу) и сразу пересчитать метку «вернитесь». Задание, взятое уже без лидера (у торговца), сообщения не даёт:
+--     флаг no_leader_noted ставит on_give;
+--   - лидер мёртв, а игрок теперь в группировке цели («Подстава» или переход после выполнения) - провал "setup".
+local function update(task)
+  local data = task.data
+  if data.result == nil and data.faction and utils.is_faction_leader_dead(data.faction) then
+    log("the leader of %s is marked dead without the event", data.faction)
+    set_result(task, false, nil)
+  end
+  if check_setup(task) then
+    return
+  end
+  if data.result == nil and data.faction and not target_squad(task) then
+    -- utils.faction_squads отдаёт отряды в порядке обхода SIMBOARD.squads (не задан) - сортируем для одинакового выбора
+    local ids = utils.faction_squads(data.faction, "leader")
+    table.sort(ids)
+    local new_id = nearest_squad(ids)
+    if new_id ~= data.squad_id then
+      log("the leader squad of %s: %s -> %s", data.faction, tostring(data.squad_id), tostring(new_id))
+      data.squad_id = new_id
+      task:refresh()
+    end
+  end
+  if not data.no_leader_noted and no_npc_leader() then
+    data.no_leader_noted = true
+    task:news(utils.is_faction_leader_dead("actor") and "st_gwd_quests_leader_news_own_leader_dead" or
+      "st_gwd_quests_leader_news_no_npc_leader")
+    task:refresh()
+  end
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 4. Описание задания для addons.register_task. Функции def база зовёт защищённо: ошибка в них - строка
+-- [addon:gwd_quests] в логе и безопасное значение (текст по умолчанию, нет метки, условие ложно).
+----------------------------------------------------------------------------------------------------------------------
+local TASK_DEF = {
+  -- Вид в ПДА. До выбора цели (новости базы, диалог отмены) - название квеста, после - с группировкой цели.
+  title = function(task)
+    if task.data.faction then
+      return task:text("st_gwd_quests_leader_title", faction_title(task.data.faction))
+    end
+    return "st_gwd_quests_leader_name"
+  end,
+  -- Время - format_time с точкой по умолчанию: строка st_gwd_quests_leader_descr кончается на «%s» без своей точки
+  descr = function(task)
+    local data = task.data
+    local leader = data.leader or game.translate_string("st_gwd_quests_leader_unknown")
+    return task:text("st_gwd_quests_leader_descr", leader, faction_title(data.faction), target_level_title(task),
+      reward_text(task, true), reward_text(task, false), addons.tasks.format_time(task:time_left() or TIME_LIMIT))
+  end,
+  icon = TASK_ICON,
+
+  -- Кто предлагает и кому сдавать: лидер группировки игрока, а если НПС-лидера нет (погиб, лидеры выключены, лидер -
+  -- сам игрок) - любой торговец группировки. Отмена (cancel) по умолчанию - у тех же, кто принимает сдачу.
+  -- return_target не задан ("nearest"): метка «вернитесь» - на выдавшем, если он принимает сдачу (и офлайн - по его
+  -- отряду), иначе на ближайшем, кто принимает: взял у лидера, а лидера не стало - на ближайшем торговце.
+  givers = NPC_RULE,
+  turn_in = NPC_RULE,
+
+  -- Повтор: после сдачи - снова, но через COOLDOWN_AFTER_TURN_IN; после провала или отмены - сразу (у результатов без
+  -- значения в таблице cooldown перерыва нет). retry не задан (true): попыток сколько угодно. Предела сдач нет -
+  -- задание само перестанет предлагаться, когда у врагов не останется живых лидеров (available ниже).
+  repeatable = true,
+  cooldown = {completed = COOLDOWN_AFTER_TURN_IN},
+
+  -- Предлагать, только если опция включена и у врагов есть живой лидер. База зовёт available при открытии списка работ
+  -- НПС, уже подходящего под givers, и ещё раз при «Берусь» - обход отрядов симуляции, держим его без лишнего.
+  available = function(task)
+    if not addons.options.get(OPT_ENABLED) then
+      return false
+    end
+    return pick_target(utils.actor_base_faction()) ~= nil
+  end,
+
+  -- Реплика лидера с предложением: цель выбираем уже здесь, чтобы назвать её
+  offer_text = function(task, npc)
+    if not prepare_target(task) then
+      return nil -- цели нет (available уже проверил - не должно быть): база возьмёт текст по умолчанию
+    end
+    local data = task.data
+    return task:text("st_gwd_quests_leader_job", data.leader, faction_title(data.faction), target_level_title(task),
+      math.floor(TIME_LIMIT / DAY), reward_text(task, true), reward_text(task, false))
+  end,
+
+  -- «Берусь»: цель выбираем заново - между предложением и ответом лидер-цель мог погибнуть. Цели нет - отказ.
+  on_accept = function(task, npc)
+    if not prepare_target(task) then
+      return false, "st_gwd_quests_leader_refused"
+    end
+    return true
+  end,
+
+  -- Задание выдано (из диалога или кодом addons.tasks.give): цель, если её не выбрал диалог
+  on_give = function(task)
+    if task.data.faction == nil then
+      prepare_target(task)
+    end
+    reward_artefacts(task) -- выдача кодом с готовыми данными (без prepare_target): артефакты выбираем здесь
+    -- Взято без НПС-лидера (у торговца) - сообщение «сдавать торговцу» в update не нужно
+    task.data.no_leader_noted = no_npc_leader()
+    log("given: target %s, squad %s, leader %s, npc leader %s", tostring(task.data.faction),
+      tostring(task.data.squad_id), tostring(task.data.leader), tostring(not task.data.no_leader_noted))
+  end,
+
+  -- Одна цель без числа: «Убить лидера» выполнена, когда известен итог (лидер погиб). target - отряд лидера: главная
+  -- метка задания (идёт за отрядом, ведёт с другой локации); spot = false - без лишней метки red_location на нём же.
+  -- target-функция дешёвая (один объект по id), поэтому def.target_period (кэш результата) не нужен: обход отрядов
+  -- (поиск нового отряда лидера) - в опросе update, раз в UPDATE_PERIOD.
+  objectives = {
+    {
+      id = "kill",
+      text = "st_gwd_quests_leader_obj",
+      target = function(task)
+        local se_squad = target_squad(task)
+        return se_squad and se_squad.id or nil
+      end,
+      spot = false,
+      done = function(task)
+        return task.data.result ~= nil
+      end
+    }
+  },
+
+  -- Смерть лидера - событие шины второго этапа API (раздел «События для квестов» lua_api.md)
+  events = {
+    faction_leader_on_death = on_leader_death
+  },
+
+  -- Опрос: и до, и после выполнения (update_when не задан - "always"): после выполнения он следит за лидером
+  -- группировки игрока - кому сдавать
+  on_update = update,
+  update_period = UPDATE_PERIOD,
+
+  -- Готово к сдаче: какая награда и кому нести
+  ready_descr = function(task)
+    local data = task.data
+    local full = data.result == RESULT_FULL
+    local how = full and "st_gwd_quests_leader_ready_full" or "st_gwd_quests_leader_ready_half"
+    local where = npc_leader() and "st_gwd_quests_leader_ready_leader" or "st_gwd_quests_leader_ready_trader"
+    return task:text(how, data.leader, faction_title(data.faction), reward_text(task, full)) .. " " ..
+      game.translate_string(where)
+  end,
+
+  -- Реплики штатных диалогов: сдача, отмена
+  complete_text = "st_gwd_quests_leader_complete",
+  abandon_reason = "st_gwd_quests_leader_abandon_reason",
+  abandon_reply = "st_gwd_quests_leader_abandon_reply",
+
+  -- Срок: 5 игровых дней, только пока лидер жив
+  time_limit = TIME_LIMIT,
+
+  -- Свои условия провала - только до выполнения (fail_when = "active"):
+  --   "no_target" - задание выдали кодом, а живых лидеров у врагов не было;
+  --   "joined"    - игрок перешёл в группировку цели.
+  -- Лидер уже мёртв (data.result есть) - не "joined": последствие «Подстава» (gm_faction_leaders_events_after_dead)
+  -- делает игрока-убийцу лидером группировки цели ещё до события смерти, а проверка провалов базы идёт раньше, чем
+  -- задание станет «готово» (fail_when = "active" ещё не спасает). Этот случай - провал "setup" из check_setup.
+  fail = function(task)
+    if task.data.result ~= nil then
+      return false
+    end
+    local faction = task.data.faction
+    if faction == nil then
+      return "no_target"
+    end
+    if faction == utils.actor_base_faction() then
+      return "joined"
+    end
+    return false
+  end,
+  fail_when = "active",
+  on_fail = function(task, reason)
+    log("failed: %s", tostring(reason))
+    if reason == "no_target" then
+      task:news("st_gwd_quests_leader_news_no_target")
+    elseif reason == "joined" then
+      task:news("st_gwd_quests_leader_news_joined")
+    elseif reason == "setup" then
+      task:news("st_gwd_quests_leader_news_setup")
+    end
+  end,
+  on_end = function(task, result)
+    log("ended: %s, target %s, result %s", tostring(result), tostring(task.data.faction), tostring(task.data.result))
+  end,
+
+  -- Награда при сдаче. Поля - функции fn(task, npc): размер зависит от итога. Полная - деньги и артефакты, выбранные
+  -- до выдачи (те, что лидер назвал в предложении); половинная - доля денег, items - пустой список. Секции, которой нет
+  -- в игре, база пропустит с предупреждением; новости о деньгах и предметах пошлёт сама.
+  reward = {
+    money = function(task)
+      return reward_money(task.data.result == RESULT_FULL)
+    end,
+    items = function(task)
+      if task.data.result == RESULT_FULL then
+        return reward_artefacts(task)
+      end
+      return {}
+    end
+  },
+  -- Что выдано на деле: given.money, given.items = {[секция] = число}
+  on_reward = function(task, given, npc)
+    local items = {}
+    for section, n in pairs(given.items or {}) do
+      items[#items + 1] = section .. " x" .. n
+    end
+    log("reward (%s): money %s, items: %s", tostring(task.data.result), tostring(given.money),
+      #items > 0 and table.concat(items, ", ") or "none")
+  end
+}
+
+----------------------------------------------------------------------------------------------------------------------
+-- 5. Регистрация. Вызывает on_load точки входа gwd_quests_main (строка "gwd_quests_leader" в её списке QUESTS):
+-- регистрации идут во время on_load аддона - их владелец gwd_quests, addon_reload снимет их сам. Задание регистрируется
+-- в on_load, а не в on_game_start: при загрузке сейва задание ПДА создаётся раньше on_game_start.
+----------------------------------------------------------------------------------------------------------------------
+function register(ctx)
+  log("register: version %s", ctx.version)
+
+  -- Опция: подпись - строка ui_mm_<id опции>, подсказка - ui_mm_<id опции>_hint (st_gwd_quests_leader.xml)
+  addons.options.register(OPT_TAB, {id = OPT_ENABLED_ID, typ = "check", default = true})
+
+  -- Старая игра без API заданий: квест не регистрируем, в логе - почему
+  if not addons.register_task then
+    utils.warn("[addon:%s] leader: addons.register_task is missing: update the game", ADDON_ID)
+    return
+  end
+  addons.register_task(TASK_ID, TASK_DEF)
+end

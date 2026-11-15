@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  Strings of the quest "Wounded at the point" of the addon gwd_quests (English). The common strings of the addon (the
+  options tab) are in st_gwd_quests.xml, the strings of every quest - in its own file st_gwd_quests_<quest>.xml.
+  The ids start with the ids of the addon and of the quest (st_gwd_quests_wounded_*, ui_mm_gwd_quests_wounded_*). The
+  same ids must be in text\rus\.
+  %s is filled by task:text(id, ...) of gwd_quests_wounded.script (formatted as by strformat). The name of the point is
+  the one of the PDA map, the level - its string, the time - addons.tasks.format_time, the reward - as one line
+  (addons.tasks.reward_text). The time and the reward have no dot of their own: the string puts it.
+-->
+<string_table>
+    <string id="st_gwd_quests_wounded_name">
+        <text>Wounded at the point</text>
+    </string>
+    <string id="st_gwd_quests_wounded_title">
+        <text>Wounded at the point: %s</text>
+    </string>
+    <string id="st_gwd_quests_wounded_descr">
+        <text>%s has lost a comrade: he went to the point "%s" (%s) and never came back. He seems to be wounded and cannot make it on his own. Find him and give him a medkit. Time left: %s.</text>
+    </string>
+    <string id="st_gwd_quests_wounded_obj">
+        <text>Give a medkit to the wounded (%s) - a common, army or scientific one</text>
+    </string>
+    <string id="st_gwd_quests_wounded_hint">
+        <text>Wounded: %s</text>
+    </string>
+    <string id="st_gwd_quests_wounded_ready">
+        <text>%s is on his feet and heading to his people. Go back to %s - he is marked on the map. Payment: %s.</text>
+    </string>
+    <string id="st_gwd_quests_wounded_npc">
+        <text>the comrade</text>
+    </string>
+    <string id="st_gwd_quests_wounded_giver">
+        <text>The stalker</text>
+    </string>
+    <string id="st_gwd_quests_wounded_mutants_hint">
+        <text>Mutants near the wounded</text>
+    </string>
+    <string id="st_gwd_quests_wounded_job">
+        <text>Listen, a comrade of mine is missing. He went to the point "%s" (%s) and never came back, he does not answer the radio. I am afraid he is wounded and lying there alone. Go find him and give him a medkit - he will manage the rest. You have %s, he will not last longer. I will pay %s.</text>
+    </string>
+    <string id="st_gwd_quests_wounded_refused">
+        <text>Wait... I have just heard on the radio - there is no way through now. Come back later.</text>
+    </string>
+    <string id="st_gwd_quests_wounded_complete">
+        <text>Alive, then! Thanks for pulling him out. Here you go - and he says hello.</text>
+    </string>
+    <string id="st_gwd_quests_wounded_abandon_reason">
+        <text>I will not make it to your comrade, sorry.</text>
+    </string>
+    <string id="st_gwd_quests_wounded_abandon_reply">
+        <text>Damn... All right, I will try to send our guys.</text>
+    </string>
+    <string id="st_gwd_quests_wounded_news_helped">
+        <text>%s: "Thanks, brother! Now I can limp back to my people."</text>
+    </string>
+    <string id="st_gwd_quests_wounded_news_mutants">
+        <text>Mutants near the wounded - fight them off!</text>
+    </string>
+    <string id="st_gwd_quests_wounded_news_dead">
+        <text>The wounded (%s) is dead. He cannot be helped any more.</text>
+    </string>
+    <string id="st_gwd_quests_wounded_news_time">
+        <text>You did not make it to the wounded (%s) in time.</text>
+    </string>
+    <string id="st_gwd_quests_wounded_news_giver_dead">
+        <text>%s is dead or missing - the job about the wounded has failed: there is nobody to report to and get paid by.</text>
+    </string>
+    <string id="ui_mm_gwd_quests_wounded_enabled">
+        <text>Offer the job "Wounded at the point"</text>
+    </string>
+    <string id="ui_mm_gwd_quests_wounded_enabled_hint">
+        <text>An example of a quest in an addon: a regular stalker of your faction or of a friendly one asks you to find a missing comrade. A wounded man lies at a nearby point - give him a medkit, he gets up and goes to his people, and the one who gave the job pays (money and a small item). Sometimes mutants are near the wounded - only when the spawn of mutants is on in the game options; such a variant pays more. One such job at a time, one stalker gives it not more often than once a day. A job already given is not cancelled.</text>
+    </string>
+</string_table>

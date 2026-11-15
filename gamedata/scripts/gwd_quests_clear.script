@@ -1,0 +1,523 @@
+-- gwd_quests_clear - квест «Зачистка вражеских баз» аддона gwd_quests (план plans\addon_quests\plan.md, раздел 4.3).
+--
+-- Что видит игрок:
+--   1. Торговец группировки игрока в штатном диалоге «Есть работа?» предлагает зачистить вражеские базы на текущей
+--      локации. Если на ней вражеских баз нет - на ближайшей локации, где они есть (ближайшая - по переходам между
+--      уровнями). Вражеских баз нет нигде поблизости - торговец этого задания не предлагает.
+--   2. Реплика торговца называет локацию, число баз, срок и награду, а если на целевых базах стоят лидеры вражеских
+--      группировок - и их число: каждый лидер добавляет к сроку 2 игровых дня.
+--   3. Вражеские базы отмечены на карте ПДА красными метками с названием базы в подсказке, главная метка задания - на
+--      ближайшей из них. Заголовок «Зачистка баз: 1 из 3», под описанием строка цели «Вражеские базы: 1/3».
+--   4. База засчитана, когда её хозяин перестал быть врагом группировки игрока: базу занял игрок, союзники или
+--      нейтралы, или она опустела. Засчитанная база остаётся засчитанной навсегда («защёлка»), даже если враг вернулся.
+--   5. Все базы засчитаны - задание «готово к сдаче»: метка на ближайшем торговце группировки игрока (на любой
+--      локации), сдать можно ЛЮБОМУ торговцу группировки (штатный диалог «Я выполнил задание»). Там же его можно
+--      отменить.
+--   6. Награда: случайное оружие из списка REWARD_WEAPONS и 5 пачек патронов к нему (первый ammo_class секции).
+--   7. Срок - 3 игровых дня и ещё 2 дня за каждого лидера на целевых базах, пока базы не зачищены. Выполненное, но не
+--      сданное задание срок не проваливает.
+--   8. Один раз за игру: после успешной сдачи задание больше не предлагается. После провала по сроку или отмены его
+--      можно взять снова (как «Охоту»): торговец предложит его при следующем «Есть работа?», с новыми целями.
+--
+-- Как это сделано. Весь квест - одна таблица def для addons.register_task (API заданий аддонов, вики
+-- wiki\doc\addons\howto\quests.md). Секции в task_manager.ltx нет: заголовок, описание, цели, метки, срок, диалоги,
+-- сдача, отмена, награда и сейв - всё делает база по полям def. Модуль только:
+--   - выбирает цели (pick_targets) - список баз фиксируется при выдаче и лежит в task.data (сохраняется сам);
+--   - считает лидеров на целевых базах (leaders_on_bases) - от них зависит срок (time_limit - функция);
+--   - говорит базе, какой владелец засчитывает базу: цель вида smarts с owner = "not_enemy". Владельцев опрашивает,
+--     засчитанные базы помнит («защёлка»), метки с зачищенных баз снимает и прогресс «n/N» ведёт сама база;
+--   - даёт тексты с числами (функции offer_text / title / descr / ready_descr), подсказки меток с названием базы
+--     (hint) и новость о каждой зачищенной базе (on_update сравнивает прогресс с тем, о котором уже сообщил).
+-- Кто предлагает и принимает сдачу (givers), куда ставить метку «вернитесь» (return_target), как часто проверять
+-- задание, что выдано в награду (on_reward) - знает база, своего кода на это у квеста нет.
+--
+-- Модуль не точка входа: регистрации (опция, задание) делает register(ctx), его вызывает on_load точки входа
+-- gwd_quests_main.script (список QUESTS). on_game_start не нужен: подписку на событие шины ведёт сама база по полю
+-- events задания.
+--
+-- Логи - utils.debug (видны при запуске с -logs или -dbgdev), строки начинаются с [addon:gwd_quests] clear:.
+-- Весь текст для игрока - id строк из gamedata\configs\text\<язык>\st_gwd_quests_clear.xml.
+
+----------------------------------------------------------------------------------------------------------------------
+-- Имена и числа. Всё, что видно другим скриптам и сейву, начинается с id аддона: так имена не совпадут с именами
+-- базы и других аддонов.
+----------------------------------------------------------------------------------------------------------------------
+local ADDON_ID = "gwd_quests"
+
+-- Имя задания: id задания ПДА и ключ его состояния в сейве (m_data.gw_tasks). Начинается с id аддона - иначе реестр
+-- пишет предупреждение.
+local TASK_ID = "gwd_quests_clear"
+
+-- id цели задания: task:progress(OBJ_BASES) -> n, N. Строка цели под описанием - «Вражеские базы: n/N».
+local OBJ_BASES = "bases"
+
+-- Опция на вкладке аддона (вкладку регистрирует gwd_quests_main). Ключ для addons.options.get - "<вкладка>:<опция>";
+-- галочка (typ = "check") хранится в axr_options.ltx, секция [gwd_quests], ключом enable_<id опции>.
+local OPT_TAB = "gwd_quests"
+local OPT_ENABLED_ID = "gwd_quests_clear_enabled"
+local OPT_ENABLED = OPT_TAB .. ":" .. OPT_ENABLED_ID
+
+-- Срок: 3 игровых дня от выдачи (игровые секунды) и ещё LEADER_DAYS дней за каждого лидера на целевых базах
+local DAY = 24 * 60 * 60
+local TIME_LIMIT = 3 * DAY
+local LEADER_DAYS = 2
+
+-- Сколько колец уровней вокруг текущего смотреть: 0 - сам уровень, 1 - соседи по переходам, 2 - их соседи и т.д.
+-- Ближайшая локация с вражескими базами ищется до этого кольца (utils.nearest_level).
+local SEARCH_RINGS = 3
+
+-- Тип метки на целевых базах: существующий red_location базы (configs\ui\map_spots.xml) - своей XML не нужно
+local SPOT = "red_location"
+
+-- Иконка задания в ПДА (текстура базы, configs\ui\textures_descr\)
+local TASK_ICON = "ui_inGame2_Lager_naemnikov"
+
+-- Награда: одно случайное оружие из списка (секция по умолчанию, без обвесов) и столько пачек первого ammo_class.
+-- Секции, которых нет в игре (оружие удалил другой аддон или новая версия базы), отбрасываются с предупреждением в
+-- логе (valid_reward_weapons ниже); сама награда (reward.one_of) тоже пропускает такие секции.
+local REWARD_WEAPONS = {
+  "wpn_am17_rwap", "wpn_amb17_rwap", "wpn_bcm_rwap", "wpn_cr7_rwap", "wpn_g95k_rwap", "wpn_gen12_rwap",
+  "wpn_hk416smr_rwap", "wpn_krnk_rwap", "wpn_ks1_rwap", "wpn_l119a2_rwap", "wpn_m110k1_rwap", "wpn_mb47_rwap",
+  "wpn_mcx_rwap", "wpn_mcxspear_rwap", "wpn_mpx_rwap", "wpn_n4_rwap", "wpn_rattler_rwap", "wpn_sg553_rwap",
+  "wpn_urgi_rwap"
+}
+local REWARD_AMMO_PACKS = 5
+
+-- Кто предлагает, принимает сдачу и отмену: любой торговец группировки игрока. "actor" вычисляется в момент
+-- разговора: игрок сменил группировку - брать и сдавать задание нужно у торговцев новой.
+local TRADERS = {role = "trader", faction = "actor"}
+
+----------------------------------------------------------------------------------------------------------------------
+-- Состояние модуля, которое НЕ сохраняется. Всё, что нужно помнить между сессиями, сохраняет база вместе с заданием:
+-- цели, число лидеров и число баз, о котором уже была новость, - в task.data, засчитанные базы (защёлку) - в своей
+-- записи задания, срок - в записи задания (rec.time_limit).
+----------------------------------------------------------------------------------------------------------------------
+
+-- Проверенный список наград (nil - ещё не проверяли)
+local valid_weapons = nil
+
+local function log(fmt, ...)
+  utils.debug("[addon:" .. ADDON_ID .. "] clear: " .. fmt, ...)
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 1. Враги и цели
+----------------------------------------------------------------------------------------------------------------------
+
+-- Враг ли игроку хозяин базы - для выбора целей при выдаче. owner - фракция-владелец (sim_smart.get_smart_owner);
+-- nil и "none" - владельца нет. Своя группировка, союзники и нейтралы - не враги. faction - группировка игрока.
+-- Только группировка людей (gwd_quests_common.faction_owner): база, где стоит стая мутантов (владелец "monster"), -
+-- не цель «зачистки баз».
+-- Засчитывает базы уже не эта функция, а база по полю owner цели (OWNER_CLEARED ниже) - правило то же самое.
+local function is_enemy_owner(owner, faction)
+  if not gwd_quests_common.faction_owner(owner) or owner == faction then
+    return false
+  end
+  return game_relations.is_factions_enemies(owner, faction) == true
+end
+
+-- Вражеские базы уровня: id смартов-баз (utils.level_bases: базы уровня и базы, построенные во время игры), чей
+-- хозяин - враг игроку. Базы, которые игрок построил сам (аддон gwd_base_building), принадлежат его группировке и
+-- сюда не попадают.
+local function enemy_bases(level_id, faction)
+  local out = {}
+  for _, id in ipairs(utils.level_bases(level_id)) do
+    if is_enemy_owner(sim_smart.get_smart_owner(id), faction) then
+      out[#out + 1] = id
+    end
+  end
+  return out
+end
+
+-- Уровень серверного объекта (id уровня по вершине игрового графа) или nil
+local function level_of(se_obj)
+  if not se_obj then
+    return nil
+  end
+  return game_graph():vertex(se_obj.m_game_vertex_id):level_id()
+end
+
+-- Уровень игрока или nil (главное меню: alife() ещё нет)
+local function actor_level()
+  local sim = alife()
+  return level_of(sim and sim:actor())
+end
+
+-- Выбор целей: вражеские базы уровня игрока, а если их нет - ближайшего уровня, где они есть (обход в ширину по
+-- переходам между уровнями, в одном кольце - ближайший по глобальной карте). Возвращает id уровня и список id баз,
+-- или nil - вражеских баз нет ни на текущем, ни на ближайших уровнях, или симуляция ещё не готова.
+-- Симуляция не готова (sim_brain.initialized ложно): списки баз уровней (sim_brain.level_smarts, их читает
+-- utils.level_bases) строятся не сразу после загрузки, а на первом медленном апдейте актора. Пока так, база и сама
+-- не предлагает задание (is_available -> "not_ready"), проверка здесь - для выдачи кодом с force.
+local function pick_targets()
+  if not sim_brain.initialized then
+    return nil
+  end
+  local level_id = actor_level()
+  if not level_id then
+    return nil
+  end
+  local faction = utils.actor_base_faction()
+  local found = {} -- уровень -> его вражеские базы (чтобы не считать их второй раз)
+  local target_level, ring = utils.nearest_level(level_id, function(id)
+    local bases = enemy_bases(id, faction)
+    if #bases > 0 then
+      found[id] = bases
+      return true
+    end
+    return false
+  end, SEARCH_RINGS)
+  if not target_level then
+    return nil
+  end
+  log("targets: level %s (ring %s from level %s), %s base(s) of the enemies of %s", target_level, ring, level_id,
+    #found[target_level], faction)
+  return target_level, found[target_level]
+end
+
+-- Сколько лидеров вражеских группировок стоит на базах из списка bases. Лидер - отряд <группировка>_sim_squad_leader
+-- живого лидера (utils.enemy_leader_squads: группировки с записью лидера во вкладке группировок ПДА, без флага
+-- «погиб», враги группировки игрока; лидеры выключены при создании игры - пусто). Отряд «на базе», если база - его
+-- смарт (smart_id: отряд стоит на нём), смарт, куда он идёт (assigned_target_id), или его дом (дом лидера -
+-- sim_squad.get_leader_home_smart_id, туда отряд возвращается). Всё это - поля серверного объекта отряда и запись
+-- базы, поэтому счёт верен и для лидеров офлайн, на любой локации. Упакованным гарнизоном (sim_garrison_pack) лидер не
+-- бывает: отряды лидеров не упаковываются (sim_garrison_pack, can_pack), - отдельный счёт упакованных не нужен.
+-- Каждый отряд считается один раз, даже если две его базы в списке.
+local function leaders_on_bases(bases, faction)
+  local set = {}
+  for _, id in ipairs(bases or {}) do
+    set[id] = true
+  end
+  local n = 0
+  local ids = utils.enemy_leader_squads(faction)
+  for _, id in ipairs(ids) do
+    local squad = alife_object(id)
+    if squad then
+      local home = sim_squad.get_leader_home_smart_id(squad)
+      if (squad.smart_id and set[squad.smart_id]) or (squad.assigned_target_id and set[squad.assigned_target_id]) or
+        (home and set[home]) then
+        n = n + 1
+      end
+    end
+  end
+  return n
+end
+
+-- Срок задания в игровых секундах по числу лидеров на целевых базах
+local function time_limit_for(leaders)
+  return TIME_LIMIT + LEADER_DAYS * DAY * (leaders or 0)
+end
+
+-- Можно ли предложить задание сейчас (поле available задания). Заодно готовит цели и лидеров: task.data вне выдачи -
+-- «черновик» следующей выдачи, и что положено в него здесь, база перенесёт в данные выданного задания (on_give и
+-- time_limit их уже видят). База зовёт available при открытии списка работ торговца группировки (реплика
+-- предложения читает черновик) и ещё раз при «Берусь» - мир мог измениться, цели и лидеры считаются заново.
+local function prepare(task)
+  local target_level, bases = pick_targets()
+  if not target_level then
+    log("no bases of the enemies on level %s and %s ring(s) around it: the task is not offered",
+      tostring(actor_level()), SEARCH_RINGS)
+    return false
+  end
+  task.data.level_id = target_level
+  task.data.targets = bases
+  task.data.leaders = leaders_on_bases(bases, utils.actor_base_faction())
+  return true
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 2. Прогресс: «защёлка» зачищенных баз - её ведёт база
+----------------------------------------------------------------------------------------------------------------------
+
+-- Какой владелец засчитывает базу (поле owner цели вида smarts). "not_enemy" - владелец не враг группировке игрока
+-- в момент проверки: своя группировка, союзники, нейтралы или владельца нет (nil / "none" - база опустела). Это то же
+-- правило, что is_enemy_owner выше, только наоборот. Как база считает такую цель (gw_tasks.script, цели smarts):
+--   - список баз берётся из поля smarts один раз, на первой проверке после выдачи, и сохраняется в записи задания;
+--   - владельца каждой незасчитанной базы она спрашивает на каждой проверке задания (раз в 0.5-1 с) через
+--     sim_smart.get_smart_owner_state. Неизвестный владелец (плагин войны gw_eoc не загружен или его экспорт упал) НЕ
+--     засчитывается: иначе сбой плагина засчитал бы все цели разом;
+--   - засчитанная база остаётся засчитанной навсегда («защёлка»), даже если враг вернулся;
+--   - смарт пропал из игры (база, построенная во время игры, снесена) - засчитывается: врага на ней больше нет;
+--   - прогресс цели = число засчитанных баз, N = число баз списка; метки red_location - на незасчитанных базах.
+local OWNER_CLEARED = "not_enemy"
+
+-- Список целей: массив id смартов, выбранный при выдаче (task.data.targets)
+local function targets_of(task)
+  return task.data.targets or {}
+end
+
+-- Засчитано баз и сколько всего. До первой проверки после выдачи база ещё не взяла список (N = 0) - тогда N - число
+-- выбранных целей: заголовок сразу показывает «0 из 3», а не «0 из 0».
+local function cleared_count(task)
+  local n, total = task:progress(OBJ_BASES)
+  if total == 0 then
+    total = #targets_of(task)
+  end
+  return n, total
+end
+
+-- Новость о зачищенной базе (on_update). Засчитывает базу сама база, колбэка «засчитана ещё одна» у неё нет -
+-- поэтому сравниваем прогресс с числом, о котором уже сообщили (task.data.noted; сохраняется вместе с заданием, после
+-- загрузки новость не повторится). Последнюю базу объявит сама база новостью «задание обновлено»: в этой же проверке
+-- задание станет «готово», а on_update с update_when = "active" в «готово» уже не зовётся.
+local function note_cleared(task)
+  local n, total = cleared_count(task)
+  local noted = task.data.noted or 0
+  if n <= noted then
+    return
+  end
+  task.data.noted = n
+  log("bases cleared: %s of %s", n, total)
+  -- Заголовок «n из N» и строку цели база пересчитывает сама в ту же проверку, что засчитала базу. task:refresh()
+  -- оставлен для старой базы, где вид отставал на одну проверку; на новой он лишний, но ничего не ломает.
+  task:refresh()
+  if n < total then
+    -- Новость от имени задания (заголовок - текущий заголовок задания в ПДА)
+    task:news(task:text("st_gwd_quests_clear_news_cleared", n, total))
+  end
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 3. Тексты и награда
+----------------------------------------------------------------------------------------------------------------------
+
+-- Название уровня целей для игрока: имя уровня (l01_escape) - id строки с его названием
+local function level_title(task)
+  local sim = alife()
+  local level_id = task.data.level_id
+  local name = sim and level_id and sim:level_name(level_id)
+  return name and game.translate_string(name) or ""
+end
+
+-- Строка про лидеров для реплики и описания: «Лидеров на базах: N (+2 дн. за каждого).» или "" - лидеров нет.
+-- Строка начинается с пробела: её дописывают после текста со своей точкой.
+local function leaders_text(task)
+  local n = task.data.leaders or 0
+  if n <= 0 then
+    return ""
+  end
+  return " " .. task:text("st_gwd_quests_clear_leaders", n, LEADER_DAYS)
+end
+
+-- Метка «вернитесь» - на уровне игрока? task:return_target() - id, на котором база держит эту метку (торговец онлайн
+-- или отряд торговцев группировки на любой локации; база пересчитывает его раз в 5 с, вызов дешёвый). nil - сдать
+-- некому (торговцев группировки нет нигде).
+local function trader_on_level(task)
+  local id = task:return_target()
+  local level_id = level_of(id and alife_object(id))
+  return level_id ~= nil and level_id == actor_level()
+end
+
+-- Подсказка метки на базе-цели: название базы для игрока (utils.smart_title_by_id - то же имя, что на карте ПДА).
+-- База зовёт её для каждой метки на каждой проверке задания - держим её дешёвой.
+local function base_hint(task, id)
+  return task:text("st_gwd_quests_clear_base_hint", utils.smart_title_by_id(id))
+end
+
+-- Проверенный список наград: секции, которых нет в system_ini, выбрасываются с предупреждением (один раз)
+local function valid_reward_weapons()
+  if valid_weapons then
+    return valid_weapons
+  end
+  valid_weapons = {}
+  local ini = system_ini()
+  for _, section in ipairs(REWARD_WEAPONS) do
+    if ini:section_exist(section) then
+      valid_weapons[#valid_weapons + 1] = section
+    else
+      utils.warn("[addon:%s] clear: no weapon section [%s]: it is dropped from the reward list", ADDON_ID, section)
+    end
+  end
+  if #valid_weapons == 0 then
+    utils.warn("[addon:%s] clear: no weapon of the reward list exists: the reward is empty", ADDON_ID)
+  end
+  return valid_weapons
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 4. Задание
+----------------------------------------------------------------------------------------------------------------------
+
+-- Описание задания для addons.register_task. Все функции зовутся базой защищённо: ошибка - строка [addon:gwd_quests]
+-- в логе и безопасное значение (нет метки, текст по умолчанию и т.п.), задание продолжается.
+local TASK_DEF = {
+  -- Вид в ПДА. title / descr - функции: числа и название уровня меняются по ходу задания, база пересчитывает текст
+  -- раз в 0.5-1 с. task:text(id, ...) - перевод строки с подстановкой %s.
+  title = function(task)
+    return task:text("st_gwd_quests_clear_title", cleared_count(task))
+  end,
+  -- {dot = false}: строка сама ставит точку после времени («Осталось времени: %s.») - без этого вышло бы «мин..».
+  -- Лидеры - числом выдачи (task.data.leaders): ушёл или погиб лидер после выдачи - срок уже назначен и не меняется.
+  descr = function(task)
+    return task:text("st_gwd_quests_clear_descr", level_title(task),
+      addons.tasks.format_time(task:time_left() or 0, {dot = false})) .. leaders_text(task)
+  end,
+  -- Готово к сдаче: своё описание; если метка «вернитесь» не на этой локации (торговцев группировки здесь нет) -
+  -- объяснение, куда идти. Описание база показывает в ту же проверку, в которой задание стало «готово».
+  ready_descr = function(task)
+    local text = task:text("st_gwd_quests_clear_ready_descr")
+    if not trader_on_level(task) then
+      text = text .. " " .. task:text("st_gwd_quests_clear_no_trader")
+    end
+    return text
+  end,
+  icon = TASK_ICON,
+
+  -- Кто. Предлагает любой торговец группировки игрока (штатный диалог «Есть работа?»); сдача и отмена - у любого
+  -- торговца группировки (turn_in = "givers" и cancel = "turn_in" - значения по умолчанию при заданном givers).
+  -- Метка «вернитесь» - "nearest_any": на ближайшем к игроку из тех, кто принимает сдачу (торговец онлайн или отряд
+  -- торговцев группировки <группировка>_sim_squad_trader на любой локации), выдавший торговец не в приоритете.
+  givers = TRADERS,
+  return_target = "nearest_any",
+
+  -- Реплики штатных диалогов: предложение (функция - в ней числа выдачи), сдача и отмена (id строк).
+  -- Предложение читает черновик task.data, который только что приготовил available (prepare): локация, число баз и
+  -- лидеров. Срок - тот же, что получит выданное задание (time_limit_for), {dot = false} - точку после срока ставит
+  -- строка.
+  offer_text = function(task, npc)
+    return task:text("st_gwd_quests_clear_offer", level_title(task), #targets_of(task),
+      addons.tasks.format_time(time_limit_for(task.data.leaders), {dot = false}), REWARD_AMMO_PACKS) ..
+      leaders_text(task)
+  end,
+  complete_text = "st_gwd_quests_clear_complete",
+  abandon_reason = "st_gwd_quests_clear_abandon_reason",
+  abandon_reply = "st_gwd_quests_clear_abandon_reply",
+
+  -- Когда предлагать: опция включена и есть цели (prepare). Уже взятое, выполненное или сданное задание база не
+  -- предлагает сама. Выключили опцию во время задания - идущее задание не снимается.
+  available = function(task)
+    if not addons.options.get(OPT_ENABLED) then
+      return false
+    end
+    return prepare(task)
+  end,
+  -- Один раз за игру: repeatable = false (по умолчанию) - после успешной сдачи больше не предлагается. После провала по
+  -- сроку или отмены у торговца - можно взять снова (retry по умолчанию true), как «Охоту»: задание теперь берут у
+  -- торговца по своей воле, и неудачная попытка не должна навсегда убирать его из игры. Новая выдача выбирает цели
+  -- и лидеров заново.
+  repeatable = false,
+
+  -- Выдано («Берусь»). task.data уже содержит цели и лидеров из available (черновик). Выдача из кода с force = true
+  -- (addons.tasks.give(id, {force = true})) available не спрашивает - тогда цели и лидеры считаются здесь.
+  on_give = function(task)
+    if not task.data.targets then
+      local target_level, bases = pick_targets()
+      task.data.level_id = target_level
+      task.data.targets = bases or {}
+      task.data.leaders = leaders_on_bases(task.data.targets, utils.actor_base_faction())
+    end
+    log("given by %s: level %s, targets %s, leaders %s", tostring(task:giver_id()), tostring(task.data.level_id),
+      table.concat(targets_of(task), ","), tostring(task.data.leaders))
+    if #targets_of(task) == 0 then
+      -- Целей нет: цель с count = 0 база сама не засчитывает (иначе была бы награда ни за что) - переводим задание в
+      -- «готово к сдаче» явно, как и задумано для выдачи кодом без вражеских баз
+      utils.warn("[addon:%s] clear: the task is forced without bases of the enemies: it is ready at once", ADDON_ID)
+      task:ready()
+    end
+  end,
+
+  -- Цель: одна, «Вражеские базы: n/N». Вид smarts: smarts - функция, отдающая выбранные при выдаче базы (база
+  -- зовёт её один раз и запоминает список), owner - какой владелец засчитывает базу (OWNER_CLEARED, см. выше). count
+  -- не задан: N - число баз списка, цель выполнена, когда засчитаны все. Метки red_location база ставит на ещё не
+  -- засчитанных базах (главная метка задания - на ближайшей из них) и снимает с засчитанных сама.
+  -- hint - функция fn(task, id, obj): своя подсказка каждой метке (название базы с этим id).
+  objectives = {
+    {
+      id = OBJ_BASES,
+      text = "st_gwd_quests_clear_obj",
+      smarts = targets_of,
+      owner = OWNER_CLEARED,
+      spot = SPOT,
+      hint = base_hint
+    }
+  },
+
+  -- Провал: игрок сменил группировку после выдачи (нашивка, костюм, переход) - причина "faction_changed", как в
+  -- «Обороне». Иначе базы бывших врагов засчитались бы разом: owner = "not_enemy" считается от группировки игрока
+  -- сейчас. Только пока базы не зачищены (fail_when = "active"): готовое задание сдаётся торговцам новой группировки.
+  fail_if = {faction_changed = true},
+  fail_when = "active",
+
+  -- Смена владельца смарта (плагин gw_eoc): база проверяет владельцев сама, на каждой проверке задания, а этот
+  -- обработчик только просит её проверить задание сразу (task:refresh), не дожидаясь очередной проверки, - база из
+  -- списка целей засчитывается без задержки. Зовётся, только пока задание активно. Аргументы события: id смарта,
+  -- прежний и новый владелец.
+  events = {
+    gw_eoc_smart_owner_changed = function(task, smart_id, old_owner, new_owner)
+      for _, id in ipairs(targets_of(task)) do
+        if id == smart_id then
+          task:refresh()
+          return
+        end
+      end
+    end
+  },
+
+  -- Новость о зачищенной базе (note_cleared). update_period не задан: функция дешёвая (два числа из записи задания),
+  -- поэтому - на каждой проверке задания, сразу после того, как база засчитала базу. Только пока базы не зачищены
+  -- (update_when = "active"): в состоянии «готово к сдаче» сообщать нечего.
+  on_update = note_cleared,
+  update_when = "active",
+
+  -- Срок: функция - база зовёт её один раз при выдаче, после on_give (task.data уже с лидерами), и хранит результат
+  -- в записи задания (сохраняется в сейве: после загрузки срок тот же). Идёт от выдачи, только пока базы не зачищены
+  -- (time_limit_until не задан). Лидер ушёл с базы или погиб после выдачи - срок не уменьшается: функция больше не
+  -- зовётся.
+  time_limit = function(task)
+    return time_limit_for(task.data.leaders)
+  end,
+
+  -- Награда при сдаче. Любое значение может быть функцией (её база зовёт при сдаче): здесь one_of отдаёт список,
+  -- проверенный при регистрации (valid_reward_weapons, register ниже).
+  -- one_of - одна случайная существующая секция, ammo - пачки первого ammo_class выданного оружия; новости о
+  -- полученных предметах шлёт база.
+  reward = {
+    one_of = function()
+      return valid_reward_weapons()
+    end,
+    ammo = REWARD_AMMO_PACKS
+  },
+
+  -- Итоги - только в лог: новости о сдаче и провале шлёт база
+  on_turn_in = function(task, npc)
+    log("turned in to %s", npc and npc:name() or "nil")
+  end,
+  -- Награда выдана: given.weapon - какое оружие выпало из списка, given.ammo / given.ammo_packs - патроны к нему
+  -- (nil - у оружия нет ammo_class). Строку «reward: ...» со всем выданным база пишет в лог и сама.
+  on_reward = function(task, given, npc)
+    log("reward: weapon %s, ammo %s x%s", tostring(given.weapon), tostring(given.ammo), tostring(given.ammo_packs))
+  end,
+  on_fail = function(task, reason)
+    log("failed: %s (%s of %s bases cleared)", tostring(reason), cleared_count(task))
+  end,
+  on_cancel = function(task, npc)
+    log("cancelled at %s", npc and npc:name() or "nil")
+  end
+}
+
+----------------------------------------------------------------------------------------------------------------------
+-- 5. Регистрация (зовёт on_load точки входа gwd_quests_main)
+----------------------------------------------------------------------------------------------------------------------
+function register(ctx)
+  log("register: version %s", ctx.version)
+
+  -- Опция: галочка на вкладке gwd_quests. Подпись - строка ui_mm_<id опции>, подсказка - ui_mm_<id опции>_hint
+  -- (обе обязательны, иначе игрок увидит id).
+  addons.options.register(OPT_TAB, {id = OPT_ENABLED_ID, typ = "check", default = true})
+
+  -- Старая игра без API заданий: квест пропускаем, остальное аддона работает
+  if not addons.register_task then
+    utils.warn("[addon:%s] clear: addons.register_task is missing (an old version of the game): the quest is skipped",
+      ADDON_ID)
+    return
+  end
+
+  -- Проверить список наград сразу: недостающие секции видны в логе при запуске, а не при первой сдаче
+  valid_reward_weapons()
+
+  -- Регистрация задания. Повторная регистрация после addon_reload подхватывает активное задание из сейва: его
+  -- этап, прогресс, срок и task.data хранит база.
+  if not addons.register_task(TASK_ID, TASK_DEF) then
+    utils.warn("[addon:%s] clear: the task %s is not registered (the reason is above)", ADDON_ID, TASK_ID)
+  end
+end

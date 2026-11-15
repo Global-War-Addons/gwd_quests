@@ -1,0 +1,473 @@
+-- gwd_quests_resources - квест «Захват ресурсных точек» аддона gwd_quests (пример квестов в аддонах GlobalWar).
+--
+-- План: plans\addon_quests\plan.md, раздел 10 (идея 3), 3а.11, решения 9.2. Справочник API: wiki\doc\addons\howto\
+-- quests.md, раздел «Задания (квесты)» в wiki\doc\addons\lua_api.md. Образцы, на которые модуль похож: «Захват
+-- соседней локации» (gwd_quests_conquest - владелец смарта и защёлка) и «Зачистка» (gwd_quests_clear - выбор уровня).
+--
+-- Зачем игроку ресурсные точки. Ресурсная точка - смарт с типом resource (configs\misc\simulation_objects_props.ltx,
+-- секция default_resource; sim_smart.isResource). Плагин войны gw_eoc считает, сколько ресурсных точек у каждой
+-- группировки (sim_factions.faction_information[группировка].resource_count), и от этого числа зависит:
+--   - ранг отрядов, которые группировка набирает: sim_squad.getSpawnLevel выбирает строку таблицы
+--     configs\misc\faction_squad_spawn_logic\<режим>\<группировка>.ltx по resource_count, а
+--     sim_squad.get_spawn_section_name - секцию отряда из неё (больше точек - опытнее отряды);
+--   - как часто приходят пополнения (интервалы respawn_* плагина короче на каждую точку).
+-- Это и объясняет описание задания игроку.
+--
+-- Что видит игрок:
+--   1. Любой торговец или лидер группировки игрока в штатном диалоге «Есть работа?» предлагает взять под контроль
+--      ресурсные точки. Цели - до 2 ближайших к игроку ресурсных точек на его локации, владелец которых - враг
+--      группировки игрока, или у которых владельца нет. Таких на локации нет - на ближайшей соседней локации. Нигде нет
+--      - задание не предлагается.
+--   2. На целях - метки red_location (как у «Захвата») с названием точки в подсказке, главная метка задания - на
+--      ближайшей. Под описанием - строка цели «Ресурсных точек под контролем: n/N».
+--   3. Точка засчитывается, когда её владельцем стала группировка игрока, - один раз и навсегда (защёлка). О каждой
+--      взятой точке, кроме последней, - новость «Захвачено точек: n из N».
+--   4. Срок - 2 игровых дня, пока точки не взяты. Все точки взяты - «готово к сдаче»: метка на ближайшем торговце
+--      группировки (на любой локации), сдать можно ЛЮБОМУ торговцу группировки.
+--   5. Награда - 30000 и 3 пачки патронов к оружию игрока в момент сдачи (первый ammo_class оружия в активном слоте,
+--      если это основное оружие или пистолет, иначе в слоте основного оружия, иначе пистолета - addons.tasks.
+--      actor_weapon). Оружия нет - только деньги.
+--   6. Квест-«работа»: после сдачи, провала или отмены его можно взять снова через игровые сутки.
+--
+-- Почему цели - «вражеские и ничьи», а не «любые чужие». Отряды группировки сами атакуют только такие смарты: режим
+-- атаки плагина gw_eoc (find_targets.cpp) берёт цели «free or enemy». Точку союзника или нейтрала группировка не
+-- займёт, пока у неё есть хозяин, - задание было бы невыполнимым без войны с ним, а провоцировать войну работа у
+-- торговца не должна. Ничья точка - самая лёгкая цель: на неё достаточно прийти (отрядом группировки или захватом
+-- смарта игроком).
+--
+-- Почему «засчитана» - это «владелец - наша группировка». Владельца смарта ведёт симуляция (плагин gw_eoc,
+-- sim_smart.get_smart_owner_state) - это то же, что видит игрок на карте ПДА. Ресурс начинает работать на
+-- группировку, только когда она владеет точкой: перебить гарнизон мало, точку должна занять группировка (её отряды
+-- или игрок механикой захвата смарта). Напарники игрока гарнизоном не считаются.
+--
+-- Крайние случаи:
+--   - игрок сменил группировку: «наша» - группировка игрока в момент проверки. Засчитанные точки остаются засчитанными,
+--     оставшиеся надо взять новой группировкой, сдать - её торговцу;
+--     точка, которой новая группировка владела уже при выдаче, сама по себе не засчитывается (taken_by_us): иначе
+--     нашивка хозяина вражеских точек засчитывала бы задание без боя;
+--   - точку снова отбил враг - она уже засчитана (защёлка);
+--   - точка пропала из игры (смарт удалён) - засчитывается, иначе задание было бы невыполнимым (так считает цель
+--     smarts базы);
+--   - владелец неизвестен (плагин gw_eoc не ответил, get_smart_owner_state -> nil, false): точку не берём в цели и не
+--     засчитываем - сбой плагина не должен ни выдавать задание, ни засчитывать его;
+--   - к моменту «Берусь» целей не осталось - отказ (on_accept вернёт false);
+--   - задание выдано из кода (addons.tasks.give с force), а целей нет - провал с сообщением (цель с числом 0 база сама
+--     не засчитывает, без своего fail задание висело бы до конца срока);
+--   - переход на другую локацию и сейв/лоад - всё состояние в task.data (сохраняет база).
+--
+-- Что показывает (по порядку в файле):
+--   1. givers списком ролей (торговец или лидер), turn_in - только торговцы, cancel = "givers" - отменить можно и у
+--      лидера, который выдал;
+--   2. повторяемое задание с перерывом: repeatable = true + cooldown (перерыв идёт после любого конца);
+--   3. выбор целей: текущая локация, иначе соседняя (utils.nearest_level, кольцо 0 - сама локация), ресурсные точки
+--      уровня - utils.level_resources, до 2 ближайших (addons.tasks.nearest по глобальной карте);
+--   4. цель вида smarts + owner-функция: защёлку «владелец - наша группировка» ведёт база (проверка каждые 0.5-1 с,
+--      засчитанное хранится в записи задания), модулю остаётся только новость о промежуточной точке (on_update);
+--   5. награду, часть которой зависит от игрока в момент сдачи: reward.ammo_for = "actor_weapon" - патроны к оружию
+--      игрока, база выбирает его при сдаче;
+--   6. статистику группировки (utils.faction_stat) в описании задания.
+--
+-- Логи - utils.debug (видны при запуске с -logs или -dbgdev), строки начинаются с [addon:gwd_quests] resources:.
+-- Весь текст для игрока - id строк из gamedata\configs\text\<язык>\st_gwd_quests_resources.xml.
+
+----------------------------------------------------------------------------------------------------------------------
+-- Имена и числа. Всё, что видно другим скриптам и сейву, начинается с id аддона: так имена не совпадут с именами базы
+-- и других аддонов (имя задания без префикса - предупреждение реестра).
+----------------------------------------------------------------------------------------------------------------------
+local ADDON_ID = "gwd_quests"
+
+-- Имя задания: id задания ПДА и ключ его записи в сейве (m_data.gw_tasks). Секции в task_manager.ltx нет и не нужно.
+local TASK_ID = "gwd_quests_resources"
+
+-- id цели задания: task:set_progress(OBJ_POINTS, n)
+local OBJ_POINTS = "points"
+
+-- Опция «предлагать квест» на вкладке gwd_quests (вкладку регистрирует gwd_quests_main). Ключ для addons.options.get -
+-- "<вкладка>:<опция>"; галочка хранится в axr_options.ltx, секция [gwd_quests], ключ enable_<id опции>.
+local OPT_TAB = "gwd_quests"
+local OPT_ENABLED_ID = "gwd_quests_resources_enabled"
+local OPT_ENABLED = OPT_TAB .. ":" .. OPT_ENABLED_ID
+
+-- Срок: 2 игровых дня (игровые секунды), только пока точки не взяты
+local TIME_LIMIT = 2 * 24 * 60 * 60
+
+-- Перерыв до нового предложения: игровые сутки после любого конца (сдача, провал, отмена). После провала и отмены -
+-- тоже: иначе «отменить и взять снова» перебирало бы цели и обнуляло срок без ограничений.
+local COOLDOWN = 24 * 60 * 60
+
+-- Сколько целей брать: до 2 ближайших к игроку подходящих точек выбранной локации
+local MAX_TARGETS = 2
+
+-- Сколько колец соседства искать: 0 - сама локация игрока, 1 - соседние локации. utils.nearest_level сначала
+-- проверяет кольцо 0, поэтому своя локация всегда в приоритете.
+local SEARCH_RINGS = 1
+
+-- Иконка задания в ПДА и в новостях: текстура базы 83x47 (configs\ui\textures_descr\ui_actor_newsmanager_icons.xml)
+local TASK_ICON = "ui_inGame2_Zamanchiviy_biznes"
+
+-- Тип метки на целях: существующий red_location (configs\ui\map_spots.xml), как у «Захвата» - своего XML не нужно
+local TARGET_SPOT = "red_location"
+
+-- Награда: деньги и пачки патронов к оружию игрока (пачка - box_size патронов секции)
+local REWARD_MONEY = 30000
+local REWARD_AMMO_PACKS = 3
+
+-- Кто предлагает: любой торговец или лидер группировки игрока (роль - список). "actor" вычисляется в момент проверки:
+-- сменил игрок группировку - сменились и торговцы, и лидер. Сюжетных торговцев правило не задевает: у них нет
+-- штатного диалога работ dm_sim_ordered_task_*.
+local GIVERS = {role = {"trader", "leader"}, faction = "actor"}
+
+-- Кому сдавать: любому торговцу группировки (лидер сдачу не принимает - так решено для «работы»)
+local TRADERS = {role = "trader", faction = "actor"}
+
+----------------------------------------------------------------------------------------------------------------------
+-- 1. Помощники
+----------------------------------------------------------------------------------------------------------------------
+local function log(fmt, ...)
+  utils.debug("[addon:" .. ADDON_ID .. "] resources: " .. fmt, ...)
+end
+
+-- Уровень серверного объекта (id уровня по вершине игрового графа) или nil
+local function level_of(se_obj)
+  if not se_obj then
+    return nil
+  end
+  return game_graph():vertex(se_obj.m_game_vertex_id):level_id()
+end
+
+-- Локация игрока или nil (главное меню: alife() ещё нет)
+local function actor_level_id()
+  local sim = alife()
+  return level_of(sim and sim:actor())
+end
+
+-- Название локации для игрока: имя уровня (l01_escape и т.п.) - это и id строки с переводом
+local function level_title(level_id)
+  local sim = alife()
+  local name = level_id and sim and sim:level_name(level_id)
+  return name and game.translate_string(name) or "?"
+end
+
+-- Владелец смарта и известен ли он. get_smart_owner_state отличает «владельца нет» (nil, true) от «неизвестно»
+-- (nil, false: плагин gw_eoc не загружен или его экспорт упал). "none" (так владельца нет в поле smart.owning_faction
+-- и в аргументах событий) приводим к nil. Запасной путь для старой базы без get_smart_owner_state не нужен: цель
+-- smarts, которой квест считает точки, есть только в базе с этой функцией.
+local function owner_of(id)
+  local owner, known = sim_smart.get_smart_owner_state(id)
+  if owner == "none" then
+    owner = nil
+  end
+  return owner, known == true
+end
+
+-- Годится ли точка в цели для группировки faction: владелец известен и это враг группировки или владельца нет.
+-- Свои, союзные и нейтральные точки - не цели (почему - в шапке файла). Это выбор целей при выдаче; засчитывает их
+-- потом база (цель smarts, owner = taken_by_us).
+local function is_target_point(id, faction)
+  local owner, known = owner_of(id)
+  if not known then
+    return false
+  end
+  if owner == nil then
+    return true
+  end
+  return owner ~= faction and game_relations.is_factions_enemies(owner, faction) == true
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 2. Выбор целей
+----------------------------------------------------------------------------------------------------------------------
+
+-- Цели на уровне: подходящие точки (is_target_point), до MAX_TARGETS ближайших к игроку. Ресурсные точки уровня -
+-- utils.level_resources (id смартов SIMBOARD.smarts с sim_smart.isResource, по возрастанию; и созданные во время
+-- игры). addons.tasks.nearest меряет по глобальной карте (смещения уровней), поэтому годится и для соседней локации.
+-- Берём ближайшую, убираем её из списка и повторяем - точек на уровне немного, сортировка не нужна.
+local function level_targets(level_id, faction)
+  local left = {}
+  for _, id in ipairs(utils.level_resources(level_id)) do
+    if is_target_point(id, faction) then
+      left[#left + 1] = id
+    end
+  end
+  local out = {}
+  while #out < MAX_TARGETS and #left > 0 do
+    local id = addons.tasks.nearest(left)
+    if not id then
+      break
+    end
+    out[#out + 1] = id
+    for i = #left, 1, -1 do
+      if left[i] == id then
+        table.remove(left, i)
+      end
+    end
+  end
+  return out
+end
+
+-- Выбор целей: id уровня и список id точек, или nil - целей нет ни на локации игрока, ни на соседних, или симуляция
+-- ещё не готова. Пока sim_brain.initialized ложно (первые секунды после загрузки), владельцы и списки смартов ещё не
+-- собраны - не выбираем (база тогда и сама не предлагает задание: is_available -> "not_ready"; проверка здесь - для
+-- выдачи из кода с force). utils.nearest_level зовёт проверку для каждой локации колец 0..SEARCH_RINGS (своя и
+-- соседние - несколько локаций), каждая - один проход utils.level_resources по смартам: это дёшево.
+local function pick_targets(faction)
+  local start = actor_level_id()
+  if not start or not faction or not sim_brain.initialized then
+    return nil
+  end
+  local found = {} -- уровень -> его цели (чтобы не выбирать второй раз)
+  local level_id = utils.nearest_level(start, function(id)
+    local targets = level_targets(id, faction)
+    if #targets > 0 then
+      found[id] = targets
+      return true
+    end
+    return false
+  end, SEARCH_RINGS)
+  if not level_id then
+    return nil
+  end
+  return level_id, found[level_id]
+end
+
+-- Записать цели в данные задания (task.data). До выдачи task.data - черновик следующей выдачи: что положили
+-- offer_text / on_accept, то будет в task.data выданного задания.
+--   level   - id целевой локации;
+--   targets - id точек-целей (массив чисел): их отдаёт базе цель smarts (см. objectives);
+--   faction - группировка в момент выдачи: только для лога, засчитывает текущая.
+local function prepare_targets(task)
+  local faction = utils.actor_base_faction()
+  local level_id, targets = pick_targets(faction)
+  if not level_id then
+    return false
+  end
+  local data = task.data
+  data.level = level_id
+  data.targets = targets
+  data.faction = faction
+  -- владельцы точек при выборе (ключ - id строкой, "none" - ничья): точка засчитывается, только когда её хозяин
+  -- сменился (taken_by_us)
+  data.owners = {}
+  for _, id in ipairs(targets) do
+    data.owners[tostring(id)] = owner_of(id) or "none"
+  end
+  return true
+end
+
+-- Владелец, при котором точка засчитана (поле owner цели smarts - функция fn(owner, id, task)): группировка игрока
+-- сейчас, и это НЕ тот, кто владел точкой при выдаче. Без второго условия точки засчитывались бы сменой группировки
+-- игрока: нашивка или костюм другой группировки (SW_patch) делает игрока её членом - надел нашивку хозяина вражеских
+-- точек, и задание выполнено без боя (а оно повторяется раз в сутки). Задание из сейва без data.owners - как раньше.
+local function taken_by_us(owner, id, task)
+  if owner == nil or owner == "none" or owner ~= utils.actor_base_faction() then
+    return false
+  end
+  local before = task.data.owners and task.data.owners[tostring(id)]
+  return before == nil or before ~= owner
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 3. Прогресс. Засчитывает точки база - цель вида smarts (см. objectives): на каждой проверке задания (0.5-1 с) она
+-- спрашивает владельца ещё не засчитанных точек (sim_smart.get_smart_owner_state) и засчитывает точку, если владелец
+-- известен и это группировка игрока в момент проверки, но не хозяин точки при выдаче (taken_by_us); пропавший из
+-- игры смарт засчитывается сразу, неизвестный владелец (плагин gw_eoc не ответил) - нет. Засчитанное хранится в записи задания (сейв ведёт база) и
+-- больше не проверяется - потеря точки прогресс не уменьшает (защёлка). Модулю остаётся только новость.
+----------------------------------------------------------------------------------------------------------------------
+local function targets_count(task)
+  local targets = task.data.targets
+  return type(targets) == "table" and #targets or 0
+end
+
+-- Новость о каждой новой засчитанной точке, кроме последней: о ней (цель выполнена, задание готово к сдаче) база
+-- пошлёт новость сама. task.data.news_n - сколько точек уже объявлено (сохраняется вместе с данными задания).
+-- on_update база зовёт после проверки целей, поэтому прогресс здесь уже свежий.
+local function announce_points(task)
+  local data = task.data
+  local n, total = task:progress(OBJ_POINTS), targets_count(task)
+  if n > (data.news_n or 0) then
+    data.news_n = n
+    log("points taken: %d of %d", n, total)
+    if n < total then
+      task:news(task:text("st_gwd_quests_resources_news_point", n, total))
+    end
+  end
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 4. Тексты и награда
+----------------------------------------------------------------------------------------------------------------------
+
+-- Сколько ресурсных точек у группировки игрока сейчас (статистика плагина gw_eoc, utils.faction_stat; "actor" -
+-- группировка игрока в момент вызова). "?" - статистики нет (плагин не ответил, группировки нет в таблице): лучше
+-- знак вопроса, чем неверный 0.
+local function faction_resources()
+  local n = tonumber((utils.faction_stat("actor", "resource_count")))
+  return n and math.floor(n) or "?"
+end
+
+-- Подсказка метки на точке-цели: название точки для игрока (то же имя, что на карте ПДА). База зовёт её для каждой
+-- метки на каждой проверке задания - держим её дешёвой.
+local function point_hint(task, id)
+  return task:text("st_gwd_quests_resources_point_hint", utils.smart_title_by_id(id))
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 5. Описание задания. Каждое поле - по справочнику (wiki\doc\addons\lua_api.md, «Задания (квесты)»). Функции def база
+-- зовёт защищённо: ошибка в них - строка [addon:gwd_quests] в логе и безопасное значение, игра идёт дальше.
+----------------------------------------------------------------------------------------------------------------------
+local TASK_DEF = {
+  -- Вид в ПДА. Заголовок до выдачи (новости базы, диалог отмены) - название квеста; после выдачи - с локацией.
+  title = function(task)
+    if task.data.level then
+      return task:text("st_gwd_quests_resources_title", level_title(task.data.level))
+    end
+    return "st_gwd_quests_resources_name"
+  end,
+  -- Описание: локация, зачем нужны точки, сколько их у группировки сейчас, сколько осталось времени. Строку цели
+  -- «Ресурсных точек под контролем: n/N» база допишет под описанием сама. Строка перевода ставит свою точку после
+  -- времени («Осталось времени: %s.»), поэтому format_time - с {dot = false}: «1 д. 3 ч. 15 мин», а не «мин..».
+  descr = function(task)
+    return task:text("st_gwd_quests_resources_descr", level_title(task.data.level), faction_resources(),
+      addons.tasks.format_time(task:time_left() or TIME_LIMIT, {dot = false}))
+  end,
+  ready_descr = "st_gwd_quests_resources_ready",
+  icon = TASK_ICON,
+
+  -- Кто предлагает, кому сдавать, у кого отменять. Отмена - у тех, кто предлагает ("givers"): взял у лидера -
+  -- можно отказаться у него же (по умолчанию cancel = "turn_in" - только у торговцев).
+  givers = GIVERS,
+  turn_in = TRADERS,
+  cancel = "givers",
+  -- Метка «вернитесь» - на ближайшем к игроку торговце группировки (онлайн или отряд торговцев на любой локации).
+  -- По умолчанию ("nearest") база сначала взяла бы выдавшего торговца, а сдать можно любому.
+  return_target = "nearest_any",
+
+  -- Квест-«работа»: повторяется без предела, новое предложение - через COOLDOWN после любого конца. retry не задан
+  -- (true): после провала и отмены тоже можно взять снова (после того же перерыва).
+  repeatable = true,
+  cooldown = COOLDOWN,
+
+  -- Предлагать, только если опция включена и цели есть. available база зовёт, когда открывается список работ НПС,
+  -- уже подходящего под givers, и ещё раз при «Берусь»: один проход по смартам и несколько локаций - дёшево.
+  available = function(task)
+    if not addons.options.get(OPT_ENABLED) then
+      return false
+    end
+    return pick_targets(utils.actor_base_faction()) ~= nil
+  end,
+
+  -- Реплика НПС с предложением: цели выбираем уже здесь, чтобы назвать локацию и число точек. Срок - из константы
+  -- (format_time; срок в середине фразы «срок - %s. Справишься...» - без своей точки, {dot = false}), награда - из
+  -- констант: поменяли числа - реплика не разойдётся с ними.
+  offer_text = function(task, npc)
+    if not prepare_targets(task) then
+      return nil -- целей нет (не должно быть: available уже проверил) - база возьмёт текст по умолчанию
+    end
+    return task:text("st_gwd_quests_resources_job", level_title(task.data.level), targets_count(task),
+      addons.tasks.format_time(TIME_LIMIT, {dot = false}), addons.tasks.reward_text({money = REWARD_MONEY}),
+      REWARD_AMMO_PACKS)
+  end,
+
+  -- «Берусь»: цели выбираем заново - между предложением и ответом владельцы могли смениться. Целей нет - отказ.
+  on_accept = function(task, npc)
+    if not prepare_targets(task) then
+      return false, "st_gwd_quests_resources_refused"
+    end
+    return true
+  end,
+
+  -- Задание выдано (из диалога или кодом addons.tasks.give): цели, если их не выбрал диалог
+  on_give = function(task)
+    if task.data.targets == nil then
+      prepare_targets(task)
+    end
+    log("given: level %s, points %s, faction %s", tostring(task.data.level),
+      table.concat(task.data.targets or {}, ","), tostring(task.data.faction))
+  end,
+
+  -- Одна цель «точки» вида smarts (план 3б): smarts - функция, отдающая точки выдачи (база берёт список один раз и
+  -- хранит в записи задания), owner = taken_by_us - точка засчитана, когда её владелец - группировка игрока в момент
+  -- проверки; прогресс (n) база ставит сама. count - сколько точек выбрано при выдаче (1 или 2); show_count - «n/N» и
+  -- при одной точке. target не задан: метки цели smarts база ставит на ещё не засчитанных точках, главная метка
+  -- задания - на ближайшей из них; spot и hint - вид этих меток.
+  objectives = {
+    {
+      id = OBJ_POINTS,
+      text = "st_gwd_quests_resources_obj",
+      show_count = true,
+      count = function(task)
+        return targets_count(task)
+      end,
+      smarts = function(task)
+        return task.data.targets
+      end,
+      owner = taken_by_us,
+      spot = TARGET_SPOT,
+      hint = point_hint
+    }
+  },
+
+  -- Тик задания (раз в 0.5-1 с) после проверки целей: новость о промежуточной точке. Только пока точки не взяты
+  -- (update_when = "active"); событие шины gw_eoc_smart_owner_changed не нужно - цель smarts проверяет владельцев
+  -- на каждом тике сама.
+  on_update = announce_points,
+  update_when = "active",
+
+  -- Реплики штатных диалогов: сдача, отмена
+  complete_text = "st_gwd_quests_resources_complete",
+  abandon_reason = "st_gwd_quests_resources_abandon_reason",
+  abandon_reply = "st_gwd_quests_resources_abandon_reply",
+
+  -- Срок: 2 игровых дня от выдачи, только пока задание не выполнено
+  time_limit = TIME_LIMIT,
+
+  -- Своё условие провала: целей нет (задание выдали кодом, когда подходящих точек не было)
+  fail = function(task)
+    if targets_count(task) == 0 then
+      return "no_targets"
+    end
+    return false
+  end,
+  on_fail = function(task, reason)
+    log("failed: %s (%d/%d points)", tostring(reason), task:progress(OBJ_POINTS), targets_count(task))
+    if reason == "no_targets" then
+      task:news("st_gwd_quests_resources_news_no_targets")
+    end
+  end,
+  on_cancel = function(task, npc)
+    log("cancelled at %s", npc and npc:name() or "nil")
+  end,
+
+  -- Награда при сдаче: деньги и ammo_for_packs пачек первого ammo_class оружия игрока в момент сдачи
+  -- (ammo_for = "actor_weapon": оружие в активном слоте, если это основное оружие или пистолет, иначе в слоте
+  -- основного оружия, иначе пистолета - addons.tasks.actor_weapon). Оружия нет - только деньги. Новости о деньгах и
+  -- предметах база пошлёт сама.
+  reward = {money = REWARD_MONEY, ammo_for = "actor_weapon", ammo_for_packs = REWARD_AMMO_PACKS},
+  -- Что выдано на деле: given.money; патроны - given.ammo_for (секция) и given.ammo_for_packs (nil - оружия не было)
+  on_reward = function(task, given, npc)
+    log("reward: money %s, ammo %s x%s", tostring(given.money), tostring(given.ammo_for),
+      tostring(given.ammo_for_packs))
+  end
+}
+
+----------------------------------------------------------------------------------------------------------------------
+-- 6. Регистрация (зовёт on_load точки входа gwd_quests_main, список QUESTS)
+----------------------------------------------------------------------------------------------------------------------
+-- ctx - тот же, что получил on_load точки входа: id, version, type, path, entry. Задание регистрируется в on_load, а не
+-- в on_game_start: при загрузке сейва задание ПДА создаётся раньше on_game_start, и регистрация уже должна быть.
+function register(ctx)
+  log("register: version %s", ctx.version)
+
+  -- Опция: подпись - строка ui_mm_<id опции>, подсказка - ui_mm_<id опции>_hint (st_gwd_quests_resources.xml)
+  addons.options.register(OPT_TAB, {id = OPT_ENABLED_ID, typ = "check", default = true})
+
+  -- Старая игра без API заданий: квест не регистрируем, в логе - почему
+  if not addons.register_task then
+    utils.warn("[addon:%s] resources: addons.register_task is missing (an old version of the game): the quest is "
+      .. "skipped", ADDON_ID)
+    return
+  end
+  if not addons.register_task(TASK_ID, TASK_DEF) then
+    utils.warn("[addon:%s] resources: the task %s is not registered (the reason is above)", ADDON_ID, TASK_ID)
+  end
+end

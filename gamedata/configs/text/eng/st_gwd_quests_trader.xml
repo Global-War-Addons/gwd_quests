@@ -1,0 +1,99 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  Строки квеста «Новый торговец» аддона gwd_quests (английский). Те же id, что в text\rus\st_gwd_quests_trader.xml:
+  отката на другой язык нет, строку, которой нет в текущем языке, игра покажет её id.
+  %s подставляет task:text(id, ...) скрипта gwd_quests_trader.script.
+-->
+<string_table>
+    <!-- Задание в ПДА (поля title, descr этапов, ready_descr описания задания в gwd_quests_trader.script) -->
+    <string id="st_gwd_quests_trader_name">
+        <text>A New Trader</text>
+    </string>
+    <!-- %s - название базы -->
+    <string id="st_gwd_quests_trader_title">
+        <text>A new trader: %s</text>
+    </string>
+    <!-- %s - база, %s - локация, %s - цена найма, %s - время -->
+    <string id="st_gwd_quests_trader_descr_capture">
+        <text>The faction has no base of its own without a trader. Take control of the base "%s" in %s: wipe out the garrison and let our people occupy it, or capture it yourself. Then collect %s RU to hire a trader there. Time left: %s.</text>
+    </string>
+    <!-- %s - база, %s - локация, %s - цена найма, %s - деньги игрока, %s - время -->
+    <string id="st_gwd_quests_trader_descr_pay">
+        <text>The base "%s" in %s is under the control of the faction. Hiring a trader costs %s RU, you have %s RU. Collect the whole sum: no hiring without it. Time left: %s.</text>
+    </string>
+    <!-- %s - база, %s - локация, %s - цена найма, %s - время. Есть НПС-лидер / нет (погиб, лидеры выключены, лидер -
+         сам игрок) -->
+    <string id="st_gwd_quests_trader_ready_leader">
+        <text>The base "%s" in %s is ours and the money is collected. Return to the leader of the faction: he will take %s RU and hire a trader for the base. Time left: %s.</text>
+    </string>
+    <string id="st_gwd_quests_trader_ready_trader">
+        <text>The base "%s" in %s is ours and the money is collected. Any trader of the faction will take the %s RU for the new trader. Time left: %s.</text>
+    </string>
+    <!-- %s - название базы -->
+    <string id="st_gwd_quests_trader_base_hint">
+        <text>A trader will be hired here: base "%s"</text>
+    </string>
+    <!-- %s - название базы -->
+    <string id="st_gwd_quests_trader_spot_hint">
+        <text>Faction trader (hired by you): base "%s"</text>
+    </string>
+
+    <!-- Штатные диалоги работ у лидера (нет НПС-лидера - у любого торговца группировки) -->
+    <!-- %s - база, %s - локация, %s - цена найма, %s - возврат из казны,
+         %s - предметы награды (addons.tasks.names_text) -->
+    <string id="st_gwd_quests_trader_job_own">
+        <text>The base "%s" (%s) has no trader: the men have nowhere to sell their loot and get supplies. Pay for hiring one - %s RU, bring the money to me, you have three days. Once the trader is at the base, I'll pay %s RU back from the treasury, and he'll give you %s from his first delivery.</text>
+    </string>
+    <!-- те же %s -->
+    <string id="st_gwd_quests_trader_job_capture">
+        <text>We have no base without a trader, and the men need a new outpost. Take the base "%s" in %s, then bring me %s RU to hire a trader there - three days for everything. I'll pay %s RU back from the treasury afterwards, and the trader will give you %s from his first delivery.</text>
+    </string>
+    <string id="st_gwd_quests_trader_refused">
+        <text>Wait... Things have changed: there is no suitable base for a trader now. Come back later.</text>
+    </string>
+    <string id="st_gwd_quests_trader_complete">
+        <text>The money is all here. The trader is already packing for the base. Take your share from the treasury - you've earned it.</text>
+    </string>
+    <string id="st_gwd_quests_trader_abandon_reason">
+        <text>The trader thing won't work out.</text>
+    </string>
+    <string id="st_gwd_quests_trader_abandon_reply">
+        <text>Too bad. A trader would have done the base good.</text>
+    </string>
+
+    <!-- Новости квеста -->
+    <!-- %s - база, %s - цена найма -->
+    <string id="st_gwd_quests_trader_news_base_taken">
+        <text>The base "%s" is under the control of the faction. Now collect %s RU to hire a trader.</text>
+    </string>
+    <!-- %s - база -->
+    <string id="st_gwd_quests_trader_news_base_lost">
+        <text>The base "%s" is not ours any more. Win it back to hire a trader.</text>
+    </string>
+    <!-- %s - цена найма, %s - деньги игрока -->
+    <string id="st_gwd_quests_trader_news_no_money">
+        <text>Not enough money to hire a trader: %s RU needed, you have %s RU.</text>
+    </string>
+    <!-- %s - база -->
+    <string id="st_gwd_quests_trader_news_hired">
+        <text>A trader is hired for the base "%s". The trader is marked on the map.</text>
+    </string>
+    <!-- %s - база -->
+    <string id="st_gwd_quests_trader_news_has_trader">
+        <text>The base "%s" already has a trader: the task is withdrawn.</text>
+    </string>
+    <string id="st_gwd_quests_trader_news_no_base">
+        <text>The base the trader was to be hired for is gone: the task is failed.</text>
+    </string>
+    <string id="st_gwd_quests_trader_news_no_target">
+        <text>There is no suitable base for a trader: the task is failed.</text>
+    </string>
+
+    <!-- Окно настроек, вкладка gwd_quests -->
+    <string id="ui_mm_gwd_quests_trader_enabled">
+        <text>Offer the task "A New Trader"</text>
+    </string>
+    <string id="ui_mm_gwd_quests_trader_enabled_hint">
+        <text>An example of a quest in an addon: the leader of the player's faction offers to hire a trader for a base without one (if there is none, to capture a base first). If the faction has no living leader (dead, or you are the leader yourself), any of its traders gives the task. A task already given is not cancelled.</text>
+    </string>
+</string_table>

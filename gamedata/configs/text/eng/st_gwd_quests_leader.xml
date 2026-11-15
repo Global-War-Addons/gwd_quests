@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  Строки квеста «Голова лидера» аддона gwd_quests (английский). Те же id, что в
+  text\rus\st_gwd_quests_leader.xml: отката на другой язык нет, строку, которой нет в текущем языке, игра покажет её id.
+  %s подставляет task:text(id, ...) скрипта gwd_quests_leader.script (только %s по порядку: позиционные %1$s strformat
+  базы не понимает). Награду в строках не пишем числом или списком: её текст собирает addons.tasks.reward_text.
+-->
+<string_table>
+    <!-- Задание в ПДА (поля title, descr, ready_descr описания задания в gwd_quests_leader.script) -->
+    <string id="st_gwd_quests_leader_name">
+        <text>The Leader's Head</text>
+    </string>
+    <string id="st_gwd_quests_leader_title">
+        <text>The Leader's Head: %s</text>
+    </string>
+    <string id="st_gwd_quests_leader_descr">
+        <text>Orders: eliminate %s, the leader of the %s faction. The leader's squad is now in: %s. Reward: %s. If the leader dies by someone else's hand, not yours or your companions', the task is still done, but the reward is only %s. Time left: %s</text>
+    </string>
+    <string id="st_gwd_quests_leader_obj">
+        <text>Kill the leader</text>
+    </string>
+    <string id="st_gwd_quests_leader_unknown">
+        <text>unknown</text>
+    </string>
+    <string id="st_gwd_quests_leader_ready_full">
+        <text>%s, the leader of the %s faction, is dead - your work. Reward: %s.</text>
+    </string>
+    <string id="st_gwd_quests_leader_ready_half">
+        <text>%s, the leader of the %s faction, is dead, but not by your hand. The reward is halved: %s.</text>
+    </string>
+    <string id="st_gwd_quests_leader_ready_leader">
+        <text>Return to the leader of your faction.</text>
+    </string>
+    <string id="st_gwd_quests_leader_ready_trader">
+        <text>Any trader of the faction will pay the reward.</text>
+    </string>
+
+    <!-- Штатные диалоги работ у лидера (нет НПС-лидера - у любого торговца группировки) -->
+    <string id="st_gwd_quests_leader_job">
+        <text>I have a job for a real fighter. %s, the leader of the %s faction - his squad is in %s now. Without their head the pack falls apart. Take him out, you have %s days. Do it yourself or with your people and you get %s. If somebody else finishes him, I pay half: %s.</text>
+    </string>
+    <string id="st_gwd_quests_leader_refused">
+        <text>Wait... The intel is stale: looks like their leader is already dead. Come back later.</text>
+    </string>
+    <string id="st_gwd_quests_leader_complete">
+        <text>Without a leader they won't hold out for long. Here's what I promised.</text>
+    </string>
+    <string id="st_gwd_quests_leader_abandon_reason">
+        <text>I can't get to that leader.</text>
+    </string>
+    <string id="st_gwd_quests_leader_abandon_reply">
+        <text>Pity. I'll find someone else.</text>
+    </string>
+
+    <!-- Новости квеста -->
+    <string id="st_gwd_quests_leader_news_dead_full">
+        <text>%s, the leader of the %s faction, is killed by you. Task done, reward: %s.</text>
+    </string>
+    <string id="st_gwd_quests_leader_news_dead_half">
+        <text>%s, the leader of the %s faction, is dead, but not by your hand (killer: %s). Task done, but the reward is halved: %s.</text>
+    </string>
+    <string id="st_gwd_quests_leader_killer_unknown">
+        <text>unknown</text>
+    </string>
+    <string id="st_gwd_quests_leader_news_own_leader_dead">
+        <text>The leader of your faction is dead. Any trader of the faction will accept the task.</text>
+    </string>
+    <string id="st_gwd_quests_leader_news_no_npc_leader">
+        <text>From now on any trader of the faction will accept the task.</text>
+    </string>
+    <string id="st_gwd_quests_leader_news_no_target">
+        <text>The hostile factions have no living leaders: task failed.</text>
+    </string>
+    <string id="st_gwd_quests_leader_news_joined">
+        <text>You joined the faction of the target: task failed.</text>
+    </string>
+    <string id="st_gwd_quests_leader_news_setup">
+        <text>You are now in the faction of the killed leader: the clients consider you a traitor. Task failed, no reward.</text>
+    </string>
+
+    <!-- Окно настроек, вкладка gwd_quests -->
+    <string id="ui_mm_gwd_quests_leader_enabled">
+        <text>Offer the task "The Leader's Head"</text>
+    </string>
+    <string id="ui_mm_gwd_quests_leader_enabled_hint">
+        <text>An example quest in an addon: the leader of the player's faction offers to kill the leader of the nearest hostile faction. Killed by you or your companions - full reward, killed by others - half. If the faction has no living leader (dead, or you are the leader yourself), any of its traders gives the task. A task already given is not cancelled.</text>
+    </string>
+</string_table>

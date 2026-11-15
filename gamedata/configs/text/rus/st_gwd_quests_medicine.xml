@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  Строки квеста «Медикаменты после атаки» аддона gwd_quests (русский). Общие строки аддона - в st_gwd_quests.xml.
+  Те же id должны быть в text\eng\: отката на другой язык нет, без строки игра покажет её id.
+  %s подставляет task:text(id, ...) скрипта gwd_quests_medicine.script. Набор («аптечки (любые) x5 и бинты x8»),
+  срок и награда («18750 руб.») подставляются одной строкой каждый, своей точки у них нет: точку ставит строка.
+-->
+<string_table>
+    <!-- Задание в ПДА -->
+    <!-- Название квеста: заголовок до выбора базы и заголовок новостей до выдачи -->
+    <string id="st_gwd_quests_medicine_name">
+        <text>Медикаменты после атаки</text>
+    </string>
+    <!-- Заголовок: %s - атакованная база -->
+    <string id="st_gwd_quests_medicine_title">
+        <text>Медикаменты для базы «%s»</text>
+    </string>
+    <!-- Описание: база, кто нападал (название группировки), набор, сколько осталось времени. Строки целей
+         («Аптечки (любые): 2/5») API дописывает под описанием само -->
+    <string id="st_gwd_quests_medicine_descr">
+        <text>База «%s» отбивалась от нападения (%s), раненых много, медикаменты на исходе. Принесите: %s. Сдать медику или торговцу этой базы - он отмечен на карте ПДА. Осталось времени: %s.</text>
+    </string>
+    <!-- Строки целей (API допишет «: n/N») -->
+    <string id="st_gwd_quests_medicine_obj_medkits">
+        <text>Аптечки (любые)</text>
+    </string>
+    <string id="st_gwd_quests_medicine_obj_bandages">
+        <text>Бинты</text>
+    </string>
+    <!-- Части набора для текстов: %s - сколько штук -->
+    <string id="st_gwd_quests_medicine_need_medkits">
+        <text>аптечки (любые) x%s</text>
+    </string>
+    <string id="st_gwd_quests_medicine_need_bandages">
+        <text>бинты x%s</text>
+    </string>
+    <!-- Готово к сдаче: база, награда -->
+    <string id="st_gwd_quests_medicine_ready">
+        <text>Медикаменты собраны. Отнесите их медику или торговцу базы «%s». Награда: %s.</text>
+    </string>
+
+    <!-- Штатные диалоги -->
+    <!-- Предложение: кто нападал, набор, срок, награда -->
+    <string id="st_gwd_quests_medicine_job">
+        <text>Видел, что тут творилось? %s налетели на базу, раненых полно, а медикаменты кончаются. Принеси %s - сроку тебе %s. Ребята тебя не забудут, а от меня - %s.</text>
+    </string>
+    <!-- Отказ при «Берусь»: база больше не годится (не наша, атака устарела) -->
+    <string id="st_gwd_quests_medicine_refused">
+        <text>Погоди, уже не надо - справились своими силами. Заходи позже.</text>
+    </string>
+    <string id="st_gwd_quests_medicine_complete">
+        <text>Вот это вовремя! Раненые тебе спасибо скажут. Держи, как договаривались.</text>
+    </string>
+    <!-- Медик или торговец другой базы на «Я выполнил задание»: %s - база задания -->
+    <string id="st_gwd_quests_medicine_turn_in_refuse">
+        <text>Медикаменты ждут на базе «%s» - туда и неси, медику или торговцу.</text>
+    </string>
+    <string id="st_gwd_quests_medicine_abandon_reason">
+        <text>Не достать мне столько медикаментов, отменяем.</text>
+    </string>
+    <string id="st_gwd_quests_medicine_abandon_reply">
+        <text>Плохо. Будем искать в другом месте.</text>
+    </string>
+
+    <!-- Новости ПДА -->
+    <!-- Провал: база ушла к другой группировке. %s - название базы -->
+    <string id="st_gwd_quests_medicine_news_base_lost">
+        <text>База «%s» больше не наша - медикаменты туда уже не нужны.</text>
+    </string>
+    <!-- Провал: задание выдано из кода, а атакованной базы нет -->
+    <string id="st_gwd_quests_medicine_news_no_target">
+        <text>Атакованной базы нет - задание отменено.</text>
+    </string>
+
+    <!-- Окно настроек, вкладка gwd_quests: подпись и подсказка опции -->
+    <string id="ui_mm_gwd_quests_medicine_enabled">
+        <text>Предлагать задание «Медикаменты после атаки»</text>
+    </string>
+    <string id="ui_mm_gwd_quests_medicine_enabled_hint">
+        <text>Пример квеста в аддоне: после недавнего нападения на базу группировки игрока медик или торговец этой базы просит принести аптечки и/или бинты. Награда - деньги и репутация. Уже выданное задание не отменяется.</text>
+    </string>
+</string_table>

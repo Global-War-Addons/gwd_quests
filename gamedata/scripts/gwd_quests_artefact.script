@@ -1,0 +1,474 @@
+-- gwd_quests_artefact - квест «Артефакт для учёного» аддона gwd_quests (пример квестов в аддонах GlobalWar).
+--
+-- План: plans\addon_quests\plan.md, раздел 11 (журнал: квесты №7 и №8). Справочник API: wiki\doc\addons\howto\quests.md
+-- (fetch и фильтр accept, правила НПС, награда) и раздел «Задания (квесты)» в wiki\doc\addons\lua_api.md.
+--
+-- Что делает. Торговец собирает артефакты для учёных и просит принести один артефакт конкретного типа или одного из
+-- 2-3 типов, не хуже заданного состояния. Сдать - тому же торговцу (торговцу той же базы), артефакт забирается.
+--   - Кто выдаёт. Торговец группировки игрока или торговец экологов (группировка ecolog, если она игроку не враг).
+--     Почему не учёный: отдельного НПС-учёного с диалогом работ среди сим-персонажей нет. Роль "explorer"
+--     (sim_default_<группировка>_explorer) - проводник (dialogs_explorer.script: «проведу на базу»), а не учёный;
+--     рядовые экологи (sim_default_ecolog_<ранг>_default_*) диалога работ dm_sim_ordered_task_dialog не имеют. Из
+--     экологов диалог работ есть у торговца (sim_default_ecolog_trader) - он и есть «учёный» квеста; у своей
+--     группировки - любой торговец, который передаёт заказ учёных.
+--   - Какие артефакты. Только обычные - список gwd_quests_rewards (его шапка: без трансмутаций Сахарова _2/_3/_4,
+--     служебных, сюжетных и уникальных; gwd_quests_rewards.random_artefacts). Ранг - младший или средний (RANKS, с
+--     весами), типов 1..MAX_TYPES одного ранга.
+--   - Цель - fetch: section - функция (выбранные типы), accept - функция: фильтр {category = "artefact",
+--     min_condition = MIN_CONDITION}: засчитывается и при сдаче забирается только артефакт выбранного типа не хуже
+--     MIN_CONDITION, который лежит в рюкзаке. Надетый на пояс (или в слоте) и квестовый (quest_item = true) - нет:
+--     это делает сама база (fetch не считает и не забирает экипированное и чужие квестовые предметы). Об этом - фраза
+--     в описании задания.
+--     Трансмутация (af_baloon_2) - другая секция, уникальные в список не входят - не засчитываются.
+--   - Награда (REWARD) - деньги: самая высокая цена (cost) из выбранных типов x pay, вверх до кратного round. pay = 1.5
+--     больше и того, что дают за артефакт торговцы (buy_artefacts: 1.1 у учёных, buy_artefacts_stalker: 0.7 у
+--     остальных), и того, за что их продают игроку (sell_artefacts_stalker: 1.25), - configs\misc\trade\profiles.
+--   - Срок - TIME_LIMIT (3 дня) до готовности. Повтор - у одного торговца (его базы) не чаще NPC_COOLDOWN после прошлой
+--     выдачи; запись - в сейве модуля (save_state / load_state, время - utils.CTime_to_table).
+--
+-- Крайние случаи:
+--   - база выдавшего ушла к другой группировке - провал base_lost (неизвестный владелец не проваливает);
+--   - игрок сменил группировку (выдал торговец своей группировки) - провал faction_changed; эколог стал врагом
+--     (выдал торговец экологов) - провал giver_enemy;
+--   - торговец погиб или упакован с гарнизоном - сдать можно новому торговцу той же базы (проверяется база отряда, а
+--     не id НПС: после распаковки id другой); метка - на базе, пока торговца нет;
+--   - выдавший без базы (отряда нет или у отряда нет смарта) погиб или пропал - провал giver_dead с новостью: сдать
+--     можно только ему, и задание иначе висело бы до срока. fail_if.giver_dead базы не подходит - он сработал бы и
+--     у выдавшего с базой, где заказ примет новый торговец;
+--   - выдано из кода (addons.tasks.give) без черновика - провал no_target.
+--
+-- Что показывает: правило givers списком спецификаций (своя группировка и чужая с relation = "not_enemy"), фильтр
+-- accept с min_condition, общий список обычных артефактов (gwd_quests_rewards.random_artefacts), список «или» в тексте.
+--
+-- Логи - utils.debug (видны при запуске с -logs или -dbgdev), строки начинаются с [addon:gwd_quests] artefact:.
+-- Весь текст для игрока - id строк из gamedata\configs\text\<язык>\st_gwd_quests_artefact.xml.
+
+----------------------------------------------------------------------------------------------------------------------
+-- Имена и числа
+----------------------------------------------------------------------------------------------------------------------
+local ADDON_ID = "gwd_quests"
+
+-- Имя задания: id задания ПДА и ключ его записи в сейве (m_data.gw_tasks)
+local TASK_ID = "gwd_quests_artefact"
+
+local OPT_TAB = "gwd_quests"
+local OPT_ENABLED_ID = "gwd_quests_artefact_enabled"
+local OPT_ENABLED = OPT_TAB .. ":" .. OPT_ENABLED_ID
+
+-- Ключ состояния модуля в сейве скриптов (m_data): когда какой торговец выдавал задание
+local SAVE_KEY = "gwd_quests_artefact"
+
+local HOUR = 60 * 60
+
+-- Срок: 3 игровых дня до готовности
+local TIME_LIMIT = 72 * HOUR
+
+-- У одного торговца (его базы) - не чаще раза в столько игровых секунд от прошлой выдачи
+local NPC_COOLDOWN = 48 * HOUR
+
+-- Минимальное состояние артефакта (game_object:condition(), 0..1)
+local MIN_CONDITION = 0.6
+
+-- Сколько типов на выбор (1..MAX_TYPES одного ранга)
+local MAX_TYPES = 3
+
+-- Ранги артефактов (af_rank, gwd_quests_rewards.RANK_*) и их веса при выборе. Старший ранг не заказывается: такие
+-- артефакты редки, а цена награды (x pay) за 25000 стоимости - уровень «Обороны» с двумя артефактами
+local RANKS = {
+  {rank = gwd_quests_rewards.RANK_JUNIOR, weight = 6},
+  {rank = gwd_quests_rewards.RANK_MIDDLE, weight = 4},
+}
+
+-- Награда: money = max(cost выбранных типов) x pay, вверх до кратного round. Младший ранг - до 13500, средний - до 25500
+local REWARD = {pay = 1.5, round = 500}
+
+-- Как часто (мс реального времени) искать отряд торговца базы для метки
+local TARGET_PERIOD = 5000
+
+local TASK_ICON = "ui_inGame2_Artefakti_na_zakaz"
+
+----------------------------------------------------------------------------------------------------------------------
+-- Помощники
+----------------------------------------------------------------------------------------------------------------------
+local function log(fmt, ...)
+  utils.debug("[addon:" .. ADDON_ID .. "] artefact: " .. fmt, ...)
+end
+
+-- Общие помощники аддона (gwd_quests_common): время таблицей (как в сейве), названия, владелец смарта, база отряда
+local now_table = gwd_quests_common.now_table
+local seconds_since = gwd_quests_common.seconds_since_table
+local base_title = gwd_quests_common.base_title
+local base_owner = gwd_quests_common.base_owner
+local squad_base = gwd_quests_common.squad_base
+local npc_base = gwd_quests_common.npc_base
+
+-- Фильтр артефакта заказа (utils.item_filter): категория и состояние. Строится при первом вызове
+local artefact_filter = nil
+
+-- fetch.accept цели: артефакт не хуже MIN_CONDITION (пояс, слоты и квестовые предметы база исключает сама)
+local function accept_artefact(item)
+  artefact_filter = artefact_filter or utils.item_filter({category = "artefact", min_condition = MIN_CONDITION})
+  return artefact_filter(item)
+end
+
+-- Ключ торговца для паузы повтора: его база (после распаковки гарнизона id НПС другой, база та же), без базы - id НПС
+local function giver_key(npc)
+  local base = npc_base(npc)
+  if base then
+    return "base:" .. base
+  end
+  return "npc:" .. npc:id()
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- Пауза повтора по торговцам: своё состояние в сейве. givers[ключ] = время последней выдачи (таблица)
+----------------------------------------------------------------------------------------------------------------------
+local givers = {}
+
+local function on_cooldown(key)
+  local since = seconds_since(givers[key])
+  return since ~= nil and since < NPC_COOLDOWN
+end
+
+local function save_state(m_data)
+  local out = {}
+  for key, t in pairs(givers) do
+    if on_cooldown(key) then
+      out[key] = t
+    end
+  end
+  m_data[SAVE_KEY] = {givers = out}
+end
+
+local function load_state(m_data)
+  givers = {}
+  local saved = m_data[SAVE_KEY]
+  if type(saved) == "table" and type(saved.givers) == "table" then
+    for key, t in pairs(saved.givers) do
+      if type(key) == "string" and type(t) == "table" then
+        givers[key] = t
+      end
+    end
+  end
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- Заказ: типы артефактов и цена
+----------------------------------------------------------------------------------------------------------------------
+-- Ранг по весам; ранги без артефактов в игре пропускаются. nil - ни одного обычного артефакта в игре
+local function pick_rank()
+  local open, total = {}, 0
+  for _, r in ipairs(RANKS) do
+    if #gwd_quests_rewards.artefacts({rank = r.rank}) > 0 then
+      open[#open + 1] = r
+      total = total + r.weight
+    end
+  end
+  if total <= 0 then
+    return nil
+  end
+  local roll = math.random() * total
+  for _, r in ipairs(open) do
+    roll = roll - r.weight
+    if roll < 0 then
+      return r.rank
+    end
+  end
+  return open[#open].rank
+end
+
+-- Деньги за заказ: самая дорогая из выбранных секций x pay, вверх до кратного round
+local function money_for(arts)
+  local ini = system_ini()
+  local top = 0
+  for _, section in ipairs(arts) do
+    top = math.max(top, ini:r_float_ex(section, "cost", 0))
+  end
+  return math.ceil(top * REWARD.pay / REWARD.round) * REWARD.round
+end
+
+-- Новый заказ: {arts = {секции}, rank, money} или nil
+local function pick_order()
+  local rank = pick_rank()
+  if not rank then
+    return nil
+  end
+  local arts = gwd_quests_rewards.random_artefacts(math.random(1, MAX_TYPES), {rank = rank})
+  if #arts == 0 then
+    return nil
+  end
+  return {arts = arts, rank = rank, money = money_for(arts)}
+end
+
+-- Список типов одной строкой через «или»: «Медуза», «Медуза или Кровь камня», «Медуза, Слизь или Душа»
+local function arts_text(task)
+  local names = {}
+  for i, section in ipairs(task.data.arts or {}) do
+    names[i] = addons.tasks.item_name(section)
+  end
+  if #names <= 1 then
+    return names[1] or ""
+  end
+  return task:text("st_gwd_quests_artefact_or", table.concat(names, ", ", 1, #names - 1), names[#names])
+end
+
+-- Состояние для текста, в процентах
+local function condition_pct()
+  return math.floor(MIN_CONDITION * 100 + 0.5)
+end
+
+local reward_text = gwd_quests_common.reward_text
+
+----------------------------------------------------------------------------------------------------------------------
+-- Черновик выдачи (task.data до выдачи):
+--   arts, rank, money - заказ;  key - ключ торговца (пауза);  giver_base - база выдавшего (nil - без отряда);
+--   giver_faction - его группировка;  own - это группировка игрока. При выдаче (on_give) - ещё giver_obj: имя
+--   объекта выдавшего (id мог перейти другому объекту).
+----------------------------------------------------------------------------------------------------------------------
+local function prepare(task, npc)
+  local data = task.data
+  local key = giver_key(npc)
+  if data.key ~= key or not data.arts then
+    local order = pick_order()
+    if not order then
+      data.arts = nil
+      return false
+    end
+    data.arts, data.rank, data.money = order.arts, order.rank, order.money
+  end
+  data.key = key
+  data.giver_base = npc_base(npc)
+  data.giver_faction = character_community(npc)
+  data.own = data.giver_faction == utils.actor_base_faction()
+  return true
+end
+
+-- Черновик ещё годится для этого НПС: тот же торговец (ключ), та же его группировка и то же own - игрок мог сменить
+-- группировку между предложением и «Берусь» (окно разговора закрыто без отказа - черновик остался), а own решает,
+-- какой провал проверять (faction_changed или giver_enemy). При «Берусь» негодный черновик - отказ «обстановка
+-- изменилась» (gwd_quests_common.accept_draft), следующее предложение - новый черновик с новым own
+local function draft_ok(task, npc)
+  local data = task.data
+  return data.arts ~= nil and data.key == giver_key(npc) and data.giver_faction == character_community(npc)
+    and data.own == (data.giver_faction == utils.actor_base_faction())
+end
+
+-- Черновик, который назвал этот НПС (для «Берусь»): набор артефактов выбран, тот же торговец (ключ)
+local function draft_named(task, npc)
+  local data = task.data
+  return data.arts ~= nil and data.key == giver_key(npc)
+end
+
+-- Метка «вернитесь»: торговец базы выдавшего, иначе сама база; без базы - выдавший
+local function giver_target(task)
+  local data = task.data
+  if data.giver_base then
+    return utils.smart_service_squad(data.giver_base, "trader", data.giver_faction) or data.giver_base
+  end
+  return task:giver_id()
+end
+
+-- Выдавший погиб или пропал: объекта нет, его id занял другой объект (имя не то) или НПС мёртв. Выдано без НПС
+-- (кодом) - false: проверять некого
+local function giver_gone(task)
+  local id = task:giver_id()
+  if id == nil then
+    return false
+  end
+  local se = alife_object(id)
+  if not se or (task.data.giver_obj and se:name() ~= task.data.giver_obj) then
+    return true
+  end
+  return IsStalker(nil, se:clsid()) and not se:alive()
+end
+
+-- Сдать можно торговцу группировки выдавшего с той же базы (без базы - самому выдавшему)
+local function takes_turn_in(task, npc)
+  local data = task.data
+  if not npc or character_community(npc) ~= data.giver_faction then
+    return false
+  end
+  if not data.giver_base then
+    return npc:id() == task:giver_id()
+  end
+  return utils.npc_faction_role(npc) == "trader" and npc_base(npc) == data.giver_base
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- Правила НПС: торговцы своей группировки и торговцы экологов, которым игрок не враг
+----------------------------------------------------------------------------------------------------------------------
+local TRADERS = {
+  {role = "trader", faction = "actor"},
+  {role = "trader", faction = "ecolog", relation = "not_enemy"},
+}
+
+local function giver_check(npc, task)
+  return not on_cooldown(giver_key(npc)) and #gwd_quests_rewards.artefacts() > 0
+end
+
+local GIVERS = {
+  {role = "trader", faction = "actor", check = giver_check},
+  {role = "trader", faction = "ecolog", relation = "not_enemy", check = giver_check},
+}
+
+----------------------------------------------------------------------------------------------------------------------
+-- Описание задания
+----------------------------------------------------------------------------------------------------------------------
+local TASK_DEF = {
+  title = function(task)
+    if task.data.giver_base then
+      return task:text("st_gwd_quests_artefact_title", base_title(task.data.giver_base))
+    end
+    return "st_gwd_quests_artefact_name"
+  end,
+  icon = TASK_ICON,
+
+  givers = GIVERS,
+  turn_in = function(npc, task)
+    return takes_turn_in(task, npc)
+  end,
+  turn_in_refuse = TRADERS,
+  turn_in_refuse_text = function(task, npc)
+    return task:text("st_gwd_quests_artefact_turn_in_refuse", base_title(task.data.giver_base))
+  end,
+  cancel = TRADERS,
+
+  -- пока артефакт ищут, метки нет (искать можно где угодно); готово - метка на торговце
+  return_target = giver_target,
+  target_period = TARGET_PERIOD,
+
+  available = function(task)
+    return addons.options.get(OPT_ENABLED) and true or false
+  end,
+
+  offer_text = function(task, npc)
+    if not (draft_ok(task, npc) or prepare(task, npc)) then
+      return nil
+    end
+    return task:text("st_gwd_quests_artefact_job", arts_text(task), condition_pct(),
+      addons.tasks.format_time(TIME_LIMIT, {dot = false}), reward_text(task))
+  end,
+
+  -- «Берусь»: только на условиях, которые НПС назвал (gwd_quests_common.accept_draft): названный черновик не годится -
+  -- отказ «обстановка изменилась», следующий разговор предложит новые условия; черновика нет - выбор сейчас, нет
+  -- выбора - свой отказ квеста
+  on_accept = function(task, npc)
+    return gwd_quests_common.accept_draft(task, npc, draft_named, draft_ok, prepare,
+      "st_gwd_quests_artefact_refused")
+  end,
+
+  -- Выдано: пауза торговца - от сейчас. Кодом без черновика - провал no_target
+  on_give = function(task)
+    local data = task.data
+    if data.key then
+      givers[data.key] = now_table()
+    end
+    -- имя объекта выдавшего: giver_gone сверяет его, id мог перейти другому объекту
+    local giver = task:giver_id()
+    local se = giver and alife_object(giver)
+    data.giver_obj = se and se:name() or nil
+    log("given: %s (rank %s), money %s, giver %s, base %s, faction %s", table.concat(data.arts or {}, ", "),
+      tostring(data.rank), tostring(data.money), tostring(data.key), tostring(data.giver_base),
+      tostring(data.giver_faction))
+  end,
+
+  descr = function(task)
+    return task:text("st_gwd_quests_artefact_descr", base_title(task.data.giver_base), arts_text(task), condition_pct(),
+      addons.tasks.format_time(task:time_left() or TIME_LIMIT, {dot = false}))
+  end,
+  objectives = {
+    {
+      id = "artefact",
+      text = function(task)
+        return task:text("st_gwd_quests_artefact_obj", arts_text(task), condition_pct())
+      end,
+      -- section - выбранные типы; accept - только артефакт не хуже MIN_CONDITION из рюкзака: не с пояса, не из слота,
+      -- не квестовый (и забирается при сдаче только он)
+      fetch = {
+        section = function(task)
+          return task.data.arts
+        end,
+        accept = accept_artefact
+      }
+    }
+  },
+  ready_descr = function(task)
+    return task:text("st_gwd_quests_artefact_ready", base_title(task.data.giver_base), reward_text(task))
+  end,
+
+  complete_text = "st_gwd_quests_artefact_complete",
+  abandon_reason = "st_gwd_quests_artefact_abandon_reason",
+  abandon_reply = "st_gwd_quests_artefact_abandon_reply",
+
+  time_limit = TIME_LIMIT,
+  fail = function(task)
+    local data = task.data
+    if not data.arts or not data.giver_faction then
+      return "no_target"
+    end
+    local faction = utils.actor_base_faction()
+    if data.own and faction ~= data.giver_faction then
+      return "faction_changed"
+    end
+    if not data.own and game_relations.is_factions_enemies(data.giver_faction, faction) then
+      return "giver_enemy"
+    end
+    if data.giver_base then
+      if not alife_object(data.giver_base) then
+        return "base_lost"
+      end
+      local owner, known = base_owner(data.giver_base)
+      if known and owner ~= data.giver_faction then
+        return "base_lost"
+      end
+    elseif giver_gone(task) then
+      -- без базы сдать можно только выдавшему (takes_turn_in): его нет - сдать некому
+      return "giver_dead"
+    end
+    return false
+  end,
+  on_fail = function(task, reason)
+    log("failed: %s", tostring(reason))
+    if reason == "no_target" then
+      task:news("st_gwd_quests_artefact_news_no_target")
+    elseif reason == "base_lost" then
+      task:news(task:text("st_gwd_quests_artefact_news_base_lost", base_title(task.data.giver_base)))
+    elseif reason == "giver_enemy" then
+      task:news("st_gwd_quests_artefact_news_giver_enemy")
+    elseif reason == "giver_dead" then
+      task:news("st_gwd_quests_artefact_news_giver_dead")
+    end
+  end,
+
+  reward = {
+    money = function(task, npc)
+      return task.data.money or 0
+    end
+  },
+  on_reward = function(task, given, npc)
+    log("reward: money %s", tostring(given.money))
+  end,
+
+  repeatable = true,
+  retry = true
+}
+
+----------------------------------------------------------------------------------------------------------------------
+-- Регистрация и подписки
+----------------------------------------------------------------------------------------------------------------------
+function register(ctx)
+  log("register: version %s", ctx.version)
+  addons.options.register(OPT_TAB, {id = OPT_ENABLED_ID, typ = "check", default = true})
+  if not addons.register_task then
+    utils.warn("[addon:%s] artefact: addons.register_task is missing: update the game", ADDON_ID)
+    return
+  end
+  addons.register_task(TASK_ID, TASK_DEF)
+end
+
+-- Движок зовёт on_game_start у модулей аддона сам, до load_state сейва
+function on_game_start()
+  givers = {}
+  RegisterScriptCallback("save_state", save_state)
+  RegisterScriptCallback("load_state", load_state)
+end

@@ -1,0 +1,22 @@
+; DLTX-патч дерева system.ltx аддона gwd_quests: квестовый предмет квеста «Посылка» (gwd_quests_parcel.script).
+; Правила патчей - wiki/doc/addons/patches.md («DLTX: патчи ltx»): файл configs\mod_system_<что угодно>.ltx патчит
+; system.ltx и всё, что он подключает через #include (в том числе misc\items\gw_task_items.ltx с базовой секцией).
+; UTF-8 без BOM. Комментарии - от ";" до конца строки.
+;
+; Новая секция наследует базовую [gw_task_item] (configs\misc\items\gw_task_items.ltx): quest_item = true - движок не даёт
+; выбросить, продать, подарить, положить в ящик или труп (потерять посылку нельзя); can_trade = false;
+; gw_task_item = true - база (gw_tasks.script) не даёт игроку предмет использовать. Здесь - только вид, вес, имя и
+; описание. story_id не задаём: базовая секция предметов заданий его не допускает (вики, «Как выдать квестовый предмет?»).
+; Вид и иконка - квестового кейса из сюжета ([main_story_1_quest_case], configs\misc\items\quest_items.ltx).
+
+[gwd_quests_parcel]:gw_task_item
+inv_name        = st_gwd_quests_parcel_item_name   ; id строки (text\rus|eng\st_gwd_quests_parcel.xml)
+inv_name_short  = st_gwd_quests_parcel_item_name
+description     = st_gwd_quests_parcel_item_descr
+inv_weight      = 0.5                              ; лёгкая: посылка не мешает нести своё снаряжение
+visual          = equipments\item_merger.ogf
+inv_icon        = ui_icon_equipment\items\main_story_1_quest_case
+inv_grid_width  = 2
+inv_grid_height = 1
+inv_grid_x      = 14
+inv_grid_y      = 31

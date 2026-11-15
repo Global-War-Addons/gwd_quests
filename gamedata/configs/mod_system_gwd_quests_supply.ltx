@@ -1,0 +1,22 @@
+; DLTX-патч дерева system.ltx аддона gwd_quests: квестовый предмет квеста «Снабжение» (gwd_quests_supply.script).
+; Правила патчей - wiki/doc/addons/patches.md («DLTX: патчи ltx»): файл configs\mod_system_<что угодно>.ltx патчит
+; system.ltx и всё, что он подключает через #include (в том числе misc\items\gw_task_items.ltx с базовой секцией).
+; UTF-8 без BOM. Комментарии - от ";" до конца строки.
+;
+; Новая секция наследует базовую [gw_task_item] (configs\misc\items\gw_task_items.ltx): quest_item = true - движок не даёт
+; выбросить, продать, подарить, положить в ящик или труп; can_trade = false; gw_task_item = true - база (gw_tasks.script)
+; не даёт игроку предмет использовать. Здесь - только вид, вес, имя и описание. story_id НЕ задаём: с ним в игре может
+; быть только один такой предмет, а квест выдаёт по ящику на каждый отряд-получатель (task:give_quest_item).
+; Вид и иконка - ящика снаряжения из задания Сахарова (configs\misc\items\quest_items.ltx, [supplies_container_weapons]).
+
+[gwd_quests_supply_box]:gw_task_item
+inv_name        = st_gwd_quests_supply_box_name   ; id строки (text\rus|eng\st_gwd_quests_supply.xml)
+inv_name_short  = st_gwd_quests_supply_box_name
+description     = st_gwd_quests_supply_box_descr
+inv_weight      = 3.0                             ; три ящика - 9 кг: игрок несёт их вместе со своим снаряжением
+visual          = dynamics\devices\dev_instrument_1\dev_instrument_1.ogf
+inv_icon        = ui_icon_equipment\items\supplies_container_weapons
+inv_grid_width  = 2
+inv_grid_height = 2
+inv_grid_x      = 14
+inv_grid_y      = 10

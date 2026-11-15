@@ -1,0 +1,36 @@
+; Манифест аддона. Тот же файл кладётся в корень пакета (zip) каждой версии.
+; Формат и поля: wiki/doc/plugins/manifest.md. Комментарий - от ";" или "//" до конца строки
+; (движок режет "//" везде, поэтому ссылок https:// в этом файле нет - они в catalog/catalog.ltx).
+; План аддона: plans/addon_quests/plan.md (папка воркспейса plans).
+;
+; gwd_quests - пример квестов в аддонах: каждый квест - свой модуль скрипта с одной Lua-таблицей задания для
+; addons.register_task (API квестов, wiki/doc/addons/howto/quests.md) и свои строки. Конфиги заданий базы
+; (misc\task_manager.ltx) аддон не патчит. Квест «Охота» перенесён из учебного аддона lua_mechanic (был в
+; GlobalWar\addons\examples).
+
+[addon]
+id       = gwd_quests   ; = имя репо: a-z 0-9 _, до 64 символов; префикс gwd_ - аддоны команды (gw_ занят
+                        ; официальными аддонами, catalog/index/reserved_ids.ltx). В логе - [addon:gwd_quests].
+                        ; С него начинаются имена скриптов, секций заданий, строк, условий, опций и таймеров
+                        ; аддона: так они не совпадут с именами базы и других аддонов
+version  = 0.1.0        ; MAJOR.MINOR.PATCH; релиз этой версии - тег v0.1.0
+type     = script       ; content | graphics | audio | script | ui | localization | library | location
+api_min  = 0.1.0        ; версия API аддонов, под которую написан КОД аддона: у аддона есть [lua] и скрипты .script
+                        ; (текущая версия - GWP_API_VERSION в xray-16\src\xrAddonHost\include\gwp\gwp_api.h)
+; game_version = v1.4.0 ; замен файлов базы целиком у аддона нет - поле не нужно (задания регистрирует Lua:
+                        ; addons.register_task)
+; depends      =        ; зависимостей нет
+; load_after   =
+
+; Опасные возможности Lua-кода. Сканер каталога ищет их в скриптах; не объявленная - ошибка публикации,
+; новая относительно прошлой версии - ручная проверка модератором. Аддону они не нужны.
+[capabilities]
+; fs_write   ; io.open на запись, os.remove/rename, lfs.mkdir ...
+; ffi        ; ffi.*, package.loadlib
+; os_exec    ; os.execute, io.popen
+
+[lua]                   ; Lua-часть, которую движок запускает сам
+entry = gwd_quests_main ; gamedata\scripts\gwd_quests_main.script с функцией on_load(ctx). Имя начинается с "<id>_":
+                        ; модуль с чужим именем подменил бы скрипт базы. Задания и опции квестов (gwd_quests_hunt и
+                        ; др.) регистрирует on_load точки входа, вызывая register(ctx) каждого модуля квеста;
+                        ; on_game_start() модулей (если есть) движок вызывает сам

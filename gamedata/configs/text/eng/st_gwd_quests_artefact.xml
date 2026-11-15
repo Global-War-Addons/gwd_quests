@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  Строки квеста «Артефакт для учёного» аддона gwd_quests (английский). Те же id, что в
+  text\rus\st_gwd_quests_artefact.xml; комментарии к строкам - там.
+-->
+<string_table>
+    <string id="st_gwd_quests_artefact_name">
+        <text>An Artefact for the Scientists</text>
+    </string>
+    <string id="st_gwd_quests_artefact_title">
+        <text>An Artefact for the Scientists: %s</text>
+    </string>
+    <string id="st_gwd_quests_artefact_descr">
+        <text>The trader of the base "%s" collects artefacts for the scientists. One artefact is needed: %s, condition %s%% or better. Transmuted ones and ones in a worse condition won't do. An artefact on the belt does not count - move it to the backpack. Hand it over to him. Time left: %s.</text>
+    </string>
+    <string id="st_gwd_quests_artefact_obj">
+        <text>%s, condition from %s%%</text>
+    </string>
+    <string id="st_gwd_quests_artefact_or">
+        <text>%s or %s</text>
+    </string>
+    <string id="st_gwd_quests_artefact_ready">
+        <text>The artefact is found. Bring it to the trader of the base "%s". Reward: %s.</text>
+    </string>
+
+    <string id="st_gwd_quests_artefact_job">
+        <text>The scientists asked me to get an artefact for their research: %s, condition %s%% or better. No transmuted ones - only what the Zone made itself. You have %s. I pay more than the market does: %s.</text>
+    </string>
+    <string id="st_gwd_quests_artefact_refused">
+        <text>Wait, the order has been withdrawn. Come back later.</text>
+    </string>
+    <string id="st_gwd_quests_artefact_complete">
+        <text>Just what we need. The scientists will be pleased - here is your money.</text>
+    </string>
+    <string id="st_gwd_quests_artefact_turn_in_refuse">
+        <text>That artefact wasn't ordered from me. Take it to the trader of the base "%s".</text>
+    </string>
+    <string id="st_gwd_quests_artefact_abandon_reason">
+        <text>I can't find such an artefact, let's call it off.</text>
+    </string>
+    <string id="st_gwd_quests_artefact_abandon_reply">
+        <text>Too bad. I'll ask someone else.</text>
+    </string>
+
+    <string id="st_gwd_quests_artefact_news_base_lost">
+        <text>The base "%s" is lost - the artefact order is off.</text>
+    </string>
+    <string id="st_gwd_quests_artefact_news_giver_enemy">
+        <text>The customer has become an enemy - the artefact order is off.</text>
+    </string>
+    <string id="st_gwd_quests_artefact_news_giver_dead">
+        <text>The trader who ordered the artefact is dead - the order is off.</text>
+    </string>
+    <string id="st_gwd_quests_artefact_news_no_target">
+        <text>There is no order - the task is cancelled.</text>
+    </string>
+
+    <string id="ui_mm_gwd_quests_artefact_enabled">
+        <text>Offer the task "An Artefact for the Scientists"</text>
+    </string>
+    <string id="ui_mm_gwd_quests_artefact_enabled_hint">
+        <text>A sample quest in an addon: a trader of the faction of the player or a trader of the Ecologists asks to bring an ordinary artefact of one of 1-3 types in a given condition or better. Reward: money above the market price. A task already given is not cancelled.</text>
+    </string>
+</string_table>

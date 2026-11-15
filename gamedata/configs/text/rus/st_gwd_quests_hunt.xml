@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  Строки квеста «Охота» аддона gwd_quests (русский). Общие строки аддона (вкладка настроек) - в st_gwd_quests.xml,
+  строки каждого квеста - в своём файле st_gwd_quests_<квест>.xml: так квесты правятся независимо. Движок читает все text\<язык>\*.xml всех слоёв сам - список файлов
+  не нужен. Имя файла любое, кроме mod_<имя файла рядом>_*.xml (это был бы патч чужой таблицы строк).
+  id начинаются с id аддона и квеста (st_gwd_quests_hunt_*, ui_mm_gwd_quests_hunt_*): так они не совпадут с чужими
+  и со строками других квестов аддона.
+  Те же id должны быть в text\eng\: отката на другой язык нет, без строки игра покажет её id.
+  %s подставляет task:text(id, ...) скрипта gwd_quests_hunt.script (форматирование как у strformat).
+-->
+<string_table>
+    <!-- Задание в ПДА: поля title и descr описания задания (addons.register_task в gwd_quests_hunt.script) -->
+    <!-- Короткое имя: заголовок, пока число целей неизвестно -->
+    <string id="st_gwd_quests_hunt_name">
+        <text>Охота</text>
+    </string>
+    <!-- Заголовок: сколько убито, сколько нужно -->
+    <string id="st_gwd_quests_hunt_title">
+        <text>Охота: %s из %s</text>
+    </string>
+    <!-- Описание с целью: подпись отряда (st_gwd_quests_hunt_target_*), сколько осталось времени.
+         Строку цели («Бойцы отряда-цели: 1/3») API дописывает под описанием само -->
+    <string id="st_gwd_quests_hunt_descr">
+        <text>Цель: %s - отмечен на карте ПДА и миникарте. Засчитываются только ваши убийства бойцов этого отряда; когда отряд кончится, целью станет ближайший враждебный отряд. Осталось времени: %s.</text>
+    </string>
+    <!-- Описание, пока цели нет: сколько осталось времени -->
+    <string id="st_gwd_quests_hunt_descr_search">
+        <text>Враждебных отрядов на этом уровне не видно: цель появится на карте, как только найдётся. Осталось времени: %s.</text>
+    </string>
+    <!-- Строка цели под описанием (objectives, поле text) -->
+    <string id="st_gwd_quests_hunt_obj">
+        <text>Бойцы отряда-цели</text>
+    </string>
+    <!-- Подписи цели. %s - имя группировки -->
+    <string id="st_gwd_quests_hunt_target_mutants">
+        <text>отряд мутантов</text>
+    </string>
+    <string id="st_gwd_quests_hunt_target_faction">
+        <text>отряд группировки «%s»</text>
+    </string>
+
+    <!-- Штатные диалоги торговца (dm_sim_ordered_task_*) -->
+    <!-- Предложение («Есть работа?»): сколько целей, срок в часах, награда деньгами
+         (addons.tasks.reward_text: «10000 руб.»), сколько аптечек -->
+    <string id="st_gwd_quests_hunt_job">
+        <text>Враги совсем обнаглели. Нужно проредить ближайший враждебный отряд: убей %s бойцов за %s ч. Цель отмечу в ПДА, а за наградой приходи к любому нашему торговцу: %s и аптечки (%s шт.).</text>
+    </string>
+    <!-- Ответ торговца при сдаче («Я выполнил задание») -->
+    <string id="st_gwd_quests_hunt_complete">
+        <text>Слышал уже, хорошая охота. Держи, как договаривались.</text>
+    </string>
+    <!-- Фраза игрока при отказе от взятого задания и ответ торговца -->
+    <string id="st_gwd_quests_hunt_abandon_reason">
+        <text>С охотой не выйдет - отменяй.</text>
+    </string>
+    <string id="st_gwd_quests_hunt_abandon_reply">
+        <text>Жаль. Ладно, найду другого охотника.</text>
+    </string>
+
+    <!-- Новости ПДА от имени задания (task:news): заголовок новости - заголовок задания -->
+    <string id="st_gwd_quests_hunt_news_target">
+        <text>Новая цель: %s. Отмечена на карте ПДА.</text>
+    </string>
+    <string id="st_gwd_quests_hunt_news_kill">
+        <text>Цель уничтожена: %s из %s.</text>
+    </string>
+
+    <!-- Окно настроек, вкладка gwd_quests (её подпись ui_mm_gwd_quests - в st_gwd_quests.xml). Подпись строки -
+         ui_mm_<id опции>, подсказка - ui_mm_<id опции>_hint (gw_options.script, ui_mm_opt_main.script) -->
+    <string id="ui_mm_gwd_quests_hunt_enabled">
+        <text>Предлагать задание «Охота»</text>
+    </string>
+    <string id="ui_mm_gwd_quests_hunt_enabled_hint">
+        <text>Пример квеста в аддоне: задание предлагают торговцы вашей группировки, сдать его можно любому из них. Выполнить можно один раз за игру. Уже взятое задание опция не отменяет.</text>
+    </string>
+    <string id="ui_mm_gwd_quests_hunt_kills">
+        <text>Сколько целей убить</text>
+    </string>
+    <string id="ui_mm_gwd_quests_hunt_kills_hint">
+        <text>Число берётся в момент выдачи задания: изменение во время охоты на неё не влияет.</text>
+    </string>
+</string_table>

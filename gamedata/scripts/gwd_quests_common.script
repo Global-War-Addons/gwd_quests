@@ -1,0 +1,319 @@
+-- gwd_quests_common - общие помощники квестов аддона gwd_quests.
+--
+-- Не квест и не точка входа: register(ctx) у модуля нет, в список QUESTS (gwd_quests_main) он не входит, своего
+-- состояния и подписок тоже нет. Движок загружает его по имени при первом обращении - модули квестов берут отсюда
+-- функции в локальные имена при своей загрузке (local base_owner = gwd_quests_common.base_owner).
+--
+-- Здесь - то, что повторялось в нескольких квестах слово в слово:
+--   - базы и локации: владелец смарта с запасным путём, названия базы, группировки, локации; уровень объекта, место
+--     игрока; база отряда и НПС;
+--   - торговец группировки на базе: «база с торговцем группировки» (trader_base_ok), «этот НПС - торговец базы»
+--     (is_base_trader), живой отряд торговца базы с редким поиском нового (base_trader_squad);
+--   - НПС, который может дать задание сам по себе (не сюжетный, живой, не раненый, не враг игроку лично);
+--   - история выдач по НПС или отряду в сейве модуля с перерывом (new_history);
+--   - черновик выбора «в этом разговоре» (draft_fresh), «Берусь» только на названных условиях (accept_draft), текст
+--     награды для реплик (reward_text).
+-- Различия квестов - параметрами, поведение каждого квеста прежнее.
+
+----------------------------------------------------------------------------------------------------------------------
+-- Базы, локации, названия
+----------------------------------------------------------------------------------------------------------------------
+-- Владелец смарта и известен ли он. get_smart_owner_state различает «владельца нет» (nil, true) и «неизвестно»
+-- (nil, false: плагин войны gw_eoc не ответил) - неизвестный владелец не даёт ни цели, ни провала. Старая база без
+-- get_smart_owner_state - get_smart_owner, владелец считается известным.
+function base_owner(id)
+  if sim_smart.get_smart_owner_state then
+    return sim_smart.get_smart_owner_state(id)
+  end
+  return sim_smart.get_smart_owner(id), true
+end
+
+-- Название базы для игрока (то же, что на карте ПДА); «?» - смарта нет (utils.smart_title_by_id отдаёт тогда "")
+function base_title(id)
+  local title = id and utils.smart_title_by_id(id)
+  return (title and title ~= "") and title or "?"
+end
+
+-- Название группировки для игрока
+function faction_title(faction)
+  return faction and ui_mm_faction_editor.GetName(faction) or "?"
+end
+
+-- Название локации для игрока: имя уровня - это и id строки с переводом
+function level_title(level_id)
+  local sim = alife()
+  local name = level_id and sim and sim:level_name(level_id)
+  return name and game.translate_string(name) or "?"
+end
+
+-- Уровень серверного объекта (по вершине игрового графа) или nil
+function level_of(se_obj)
+  if not se_obj then
+    return nil
+  end
+  return game_graph():vertex(se_obj.m_game_vertex_id):level_id()
+end
+
+-- Позиция и уровень игрока; nil - нет ALife
+function actor_place()
+  local sim = alife()
+  local se_actor = sim and sim:actor()
+  if not se_actor then
+    return nil
+  end
+  return db.actor and db.actor:position() or se_actor.position, level_of(se_actor)
+end
+
+-- Владелец смарта - группировка людей: не пусто, не мутанты (плагин gw_eoc отдаёт "monster" и другие is_squad_monster
+-- владельцем смарта, где стоит стая, - не только логова) и не торговцы-бармены ("trader"). sim_smart считает "monster" и
+-- "trader" тем же "none" (se_smart_terrain, owning_faction). Цели «база врага» выбирают только таких владельцев: стаю
+-- не «зачистить» и не «захватить» как базу группировки
+function faction_owner(owner)
+  return owner ~= nil and owner ~= "none" and owner ~= "trader" and not is_squad_monster[owner]
+end
+
+-- База отряда: смарт, к которому он приписан, иначе его цель (служебные отряды стоят на своём смарте)
+function squad_base(squad)
+  return squad and (squad.smart_id or squad.assigned_target_id) or nil
+end
+
+-- База отряда НПС или nil - НПС без отряда или отряд без базы
+function npc_base(npc)
+  return squad_base(npc and get_object_squad(npc))
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- Торговец группировки на базе
+----------------------------------------------------------------------------------------------------------------------
+-- База годится в цель «к торговцу»: смарт есть и это смарт, она группировки faction (владелец известен), не исключена
+-- (except - обычно база выдавшего) и на ней есть торговец группировки - живой отряд или упакованный вместе с
+-- гарнизоном (utils.smart_service_squad: игрок ушёл с локации - sim_garrison_pack хранит отряды записями, вернётся -
+-- отряд появится снова, с новым id). Возвращает true и id живого отряда торговца (nil - упакован) или false.
+-- Дешёвые проверки (смарт, владелец) - раньше поиска торговца: он обходит все отряды симуляции.
+function trader_base_ok(id, faction, except)
+  if id == except then
+    return false
+  end
+  local se = alife_object(id)
+  if not (se and IsSmart(se)) then
+    return false
+  end
+  local owner, known = base_owner(id)
+  if not (known and owner ~= nil and owner == faction) then
+    return false
+  end
+  local squad, packed = utils.smart_service_squad(id, "trader", faction)
+  return squad ~= nil or packed == true, squad
+end
+
+-- Живой отряд торговца группировки faction на базе data.base сейчас (после распаковки гарнизона id другой) или nil.
+-- Запомненный data.squad - быстрый путь: отряд есть, это отряд торговца группировки и стоит на базе (opts.need_npcs - и
+-- с бойцами; роль и группировка - id освобождённого при упаковке гарнизона отряда мог достаться другому). Прежнего нет -
+-- новый ищется не чаще opts.period мс (поиск обходит все отряды): opts.lookup - таблица модуля {next = 0} с временем
+-- следующего поиска. Найденный отряд пишется в data.squad, opts.log - функция лога модуля.
+function base_trader_squad(data, faction, opts)
+  local base = data.base
+  if not base then
+    return nil
+  end
+  local squad = data.squad and alife_object(data.squad)
+  if squad and IsSquad(squad) and squad.player_id == faction and utils.squad_role(squad) == "trader" and
+    squad_base(squad) == base and (not opts.need_npcs or squad:npc_count() > 0) then
+    return data.squad
+  end
+  local now = time_global()
+  if now < opts.lookup.next then
+    return nil
+  end
+  opts.lookup.next = now + opts.period
+  data.squad = utils.smart_service_squad(base, "trader", faction) -- упакован или нет - nil
+  if data.squad and opts.log then
+    opts.log("the trader squad of the base %s is now %s", tostring(base), tostring(data.squad))
+  end
+  return data.squad
+end
+
+-- НПС - торговец базы base: группировки игрока, его отряд - запомненный отряд торговца squad_id (вдруг поле smart_id
+-- ещё не заполнено; id сверяется с ролью отряда - он мог достаться другому отряду) или стоит на базе base и роль НПС -
+-- торговец
+function is_base_trader(npc, base, squad_id)
+  if not npc or character_community(npc) ~= utils.actor_base_faction() then
+    return false
+  end
+  local squad = get_object_squad(npc)
+  if not squad then
+    return false
+  end
+  if squad_id and squad.id == squad_id and utils.squad_role(squad) == "trader" then
+    return true
+  end
+  return base ~= nil and squad_base(squad) == base and utils.npc_faction_role(npc) == "trader"
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- НПС, выдающий задание
+----------------------------------------------------------------------------------------------------------------------
+-- Группировки, чьи НПС не дают заданий «от себя»: зомбированные (не говорят по делу) и нейтральные торговцы-бармены
+-- (сервис)
+EXCLUDED_FACTIONS = {zombied = true, trader = true}
+
+-- НПС сам по себе может дать задание: не сюжетный, живой, не раненый, не враг игроку лично. opts (необязательно):
+-- excluded - группировки, которые не дают (обычно EXCLUDED_FACTIONS); no_companions - не напарник игрока. Роль и
+-- отношение группировки проверяет правило givers базы
+function npc_eligible(npc, opts)
+  if get_object_story_id(npc:id()) ~= nil then
+    return false
+  end
+  if not npc:alive() or xr_wounded.is_wounded(npc) then
+    return false
+  end
+  if opts and opts.excluded and opts.excluded[character_community(npc) or ""] then
+    return false
+  end
+  if opts and opts.no_companions then
+    local squad = get_object_squad(npc)
+    if squad and axr_companions.companion_squads[squad.id] then
+      return false
+    end
+  end
+  return npc:relation(db.actor) ~= game_object.enemy
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- История выдач по НПС или отряду (состояние модуля в сейве)
+----------------------------------------------------------------------------------------------------------------------
+-- Сколько игровых секунд прошло с CTime t
+function seconds_since(t)
+  return game.get_game_time():diffSec(t)
+end
+
+-- Время сейчас - таблицей (utils.CTime_to_table): так оно лежит и в памяти, и в сейве модуля
+function now_table()
+  return utils.CTime_to_table(game.get_game_time())
+end
+
+-- Игровых секунд с момента t (таблица utils.CTime_to_table); nil - времени нет
+function seconds_since_table(t)
+  if type(t) ~= "table" then
+    return nil
+  end
+  return game.get_game_time():diffSec(utils.CTime_from_table(t))
+end
+
+-- История: given[id объекта] = {t = CTime выдачи, name = имя объекта}. key - ключ в m_data сейва
+-- (m_data[key] = {given = {[id] = {t = таблица времени, name}}}), cooldown - перерыв, игровые секунды: записи старше
+-- в сейв не идут. Время в сейве - через utils.CTime_to_table / CTime_from_table.
+-- Подписки на save_state / load_state / on_save_objects_skipped модуль квеста делает сам своими функциями (их
+-- снимает addon_reload вместе с модулем) и вызывает в них h:save / h:load / h:skipped.
+local History = {}
+History.__index = History
+
+function new_history(key, cooldown)
+  return setmetatable({key = key, cooldown = cooldown, given = {}}, History)
+end
+
+-- Новая игра: история пуста
+function History:clear()
+  self.given = {}
+end
+
+-- Запись по id, если объект всё ещё тот же (id мог перейти другому объекту), иначе nil
+function History:get(id)
+  local h = id and self.given[id]
+  local se = h and alife_object(id)
+  if not h or not se or se:name() ~= h.name then
+    return nil
+  end
+  return h
+end
+
+-- Объект id выдавал задание и перерыв не прошёл
+function History:on_cooldown(id)
+  local h = self:get(id)
+  return h ~= nil and seconds_since(h.t) < self.cooldown
+end
+
+-- Запомнить выдачу объектом id сейчас (имя - для проверки, что id не достался другому объекту). false - объекта нет
+function History:remember(id)
+  local se = id and alife_object(id)
+  if not se then
+    return false
+  end
+  self.given[id] = {t = game.get_game_time(), name = se:name()}
+  return true
+end
+
+function History:save(m_data)
+  local out = {}
+  for id, h in pairs(self.given) do
+    if seconds_since(h.t) < self.cooldown then
+      out[id] = {t = utils.CTime_to_table(h.t), name = h.name}
+    end
+  end
+  m_data[self.key] = {given = out}
+end
+
+function History:load(m_data)
+  self.given = {}
+  local saved = m_data[self.key]
+  if type(saved) == "table" and type(saved.given) == "table" then
+    for id, h in pairs(saved.given) do
+      local t = type(h) == "table" and h.t and utils.CTime_from_table(h.t)
+      if t then
+        self.given[id] = {t = t, name = h.name}
+      end
+    end
+  end
+end
+
+-- Объекты, пропущенные при загрузке (их аддон выключен): их id свободны - записи по ним больше не наши
+function History:skipped(skipped)
+  for id in pairs(skipped) do
+    self.given[id] = nil
+  end
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- Черновик и тексты
+----------------------------------------------------------------------------------------------------------------------
+-- Сколько (мс реального времени) живёт черновик выбора: дольше одного разговора с НПС - выбор заново
+DRAFT_TTL = 60000
+
+-- Черновик (task.data до выдачи) выбран в этом разговоре: data.picked_at = time_global() при выборе не старше
+-- DRAFT_TTL. picked_at больше time_global - черновик прошлой сессии (time_global после загрузки считается заново)
+function draft_fresh(data)
+  local tg = time_global()
+  return data.picked_at ~= nil and tg >= data.picked_at and tg - data.picked_at <= DRAFT_TTL
+end
+
+-- Ответ НПС на «Берусь», когда названные им условия больше не годятся (одна строка на все квесты)
+OFFER_CHANGED = "st_gwd_quests_offer_changed"
+
+-- on_accept квестов со случайным черновиком: «Берусь» - только на условиях, которые НПС назвал в offer_text.
+--   named(task, npc)   - в task.data черновик, который назвал этот НПС (его предложение в этом разговоре);
+--   valid(task, npc)   - этот черновик всё ещё годится (без срока DRAFT_TTL: игрок мог читать реплику дольше минуты);
+--   prepare(task, npc) - собрать черновик, refused - id строки отказа квеста («выбрать не из чего»).
+-- Черновик назван, но не годится (цель пропала, база потеряна, у НПС другое оружие...) - отказ OFFER_CHANGED: игрок
+-- соглашался на эти условия, а не на новые случайные; база заданий говорит реплику и убирает задание из списка этого
+-- разговора, следующий разговор (offer_text) предложит новые условия. Названного черновика нет (offer_text не смог его
+-- собрать и база показала текст по умолчанию - условий игрок не слышал) - собрать сейчас, как раньше.
+-- Возвращает то, что ждёт база от on_accept: true | false, id строки.
+function accept_draft(task, npc, named, valid, prepare, refused)
+  if named(task, npc) then
+    if valid(task, npc) then
+      return true
+    end
+    utils.debug("[addon:gwd_quests] %s: the named draft does not fit any more - refused (offer changed)",
+      tostring(task.id))
+    return false, OFFER_CHANGED
+  end
+  if prepare(task, npc) then
+    return true
+  end
+  return false, refused
+end
+
+-- Награда задания текстом для реплик и описания: без своей точки в конце (строка перевода ставит её после %s)
+function reward_text(task)
+  return addons.tasks.reward_text(nil, task, {dot = false})
+end

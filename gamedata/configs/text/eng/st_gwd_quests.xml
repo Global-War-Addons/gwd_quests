@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  Общие строки аддона gwd_quests (английский). Те же id, что в text\rus\st_gwd_quests.xml.
+-->
+<string_table>
+    <!-- Подпись вкладки настроек аддона: ui_mm_<id вкладки> -->
+    <string id="ui_mm_gwd_quests">
+        <text>Quests</text>
+    </string>
+    <!-- The reply of the NPC to "I'll do it" when the terms he has just named do not fit any more (the target is gone, the
+         base is lost...): the task is not given, the next talk offers new terms (gwd_quests_common.accept_draft) -->
+    <string id="st_gwd_quests_offer_changed">
+        <text>Wait... Things have changed: these terms do not work any more. Come back later, I'll find you something else.</text>
+    </string>
+</string_table>

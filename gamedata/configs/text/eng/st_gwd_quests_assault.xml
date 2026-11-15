@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  Strings of the quest "Assault support" of the gwd_quests addon (English). The common strings of the addon (the options
+  tab) are in st_gwd_quests.xml, the strings of each quest - in its own file st_gwd_quests_<quest>.xml.
+  The ids start with the ids of the addon and of the quest (st_gwd_quests_assault_*, ui_mm_gwd_quests_assault_*). The same
+  ids must be in text\rus\: there is no fallback to another language, without a string the game shows its id.
+  %s is filled by task:text(id, ...) of gwd_quests_assault.script (formatting as strformat). The names of the points are
+  as on the PDA map (utils.smart_title_by_id), the factions - from the faction editor, the money - addons.tasks.reward_text.
+  The time and the money have no dot of their own: the string puts it.
+-->
+<string_table>
+    <!-- The PDA task (the fields title and descr of the task) -->
+    <!-- The name of the quest: the title before the give -->
+    <string id="st_gwd_quests_assault_name">
+        <text>Assault support</text>
+    </string>
+    <!-- The title: %s - the point the squad goes to take -->
+    <string id="st_gwd_quests_assault_title">
+        <text>Assault support: %s</text>
+    </string>
+    <!-- The description: the commander, the faction of the squad, the point, the level, the owner of the point, the time
+         left. The API adds the lines of the objectives under it -->
+    <string id="st_gwd_quests_assault_descr">
+        <text>%s leads a squad (%s) to "%s" (%s) - the point is held by %s. Help to take it: the point must pass to the faction of the squad or to yours. The payment comes right after the capture. If the squad dies or someone else takes the point, the task fails. Time left: %s.</text>
+    </string>
+    <!-- The objective "the point": its name -->
+    <string id="st_gwd_quests_assault_obj_point">
+        <text>Capture "%s"</text>
+    </string>
+    <!-- The optional objective "defenders": the bonus (the API adds "n/N") -->
+    <string id="st_gwd_quests_assault_obj_kills">
+        <text>Optional: kill defenders of the point yourself (bonus %s)</text>
+    </string>
+    <!-- The hints of the map spots: on the point - its name; on the squad - the commander and the faction -->
+    <string id="st_gwd_quests_assault_point_hint">
+        <text>Assault target: %s</text>
+    </string>
+    <string id="st_gwd_quests_assault_squad_hint">
+        <text>The squad you help: commander %s (%s)</text>
+    </string>
+
+    <!-- The dialog "Got any work?" of the commander -->
+    <!-- The offer: the owner of the point, the point, the level, the payment, how many defenders for the bonus, the bonus,
+         the time -->
+    <string id="st_gwd_quests_assault_job">
+        <text>We're going to knock %s out of "%s" (%s). Lend a hand and I'll pay %s as soon as the point is ours, and if you personally take down %d of their fighters, I'll add %s. Don't drag it out, though: you've got %s.</text>
+    </string>
+    <!-- "I'll do it", but the squad no longer goes to an enemy point -->
+    <string id="st_gwd_quests_assault_refused">
+        <text>Too late, we've got other orders now.</text>
+    </string>
+    <!-- Abandoning the task at the commander -->
+    <string id="st_gwd_quests_assault_abandon_reason">
+        <text>I can't help with the assault.</text>
+    </string>
+    <string id="st_gwd_quests_assault_abandon_reply">
+        <text>Fine, we'll manage on our own.</text>
+    </string>
+
+    <!-- The news of the task -->
+    <!-- Defenders killed for the bonus: the number, the bonus -->
+    <string id="st_gwd_quests_assault_news_bonus">
+        <text>Defenders killed by you personally: %d - the bonus of %s is yours.</text>
+    </string>
+    <!-- Failed: the squad died (the point) -->
+    <string id="st_gwd_quests_assault_news_squad_lost">
+        <text>The squad that went to "%s" is dead - the assault failed.</text>
+    </string>
+    <!-- Failed: someone else took the point (the point, the faction) -->
+    <string id="st_gwd_quests_assault_news_taken">
+        <text>"%s" has been taken by %s - the assault failed.</text>
+    </string>
+    <!-- Removed quietly: the squad changed its target (the point) -->
+    <string id="st_gwd_quests_assault_news_retarget">
+        <text>The squad got other orders and left "%s" - the task is removed.</text>
+    </string>
+    <!-- Removed quietly: the squad left the game without dying (the point) -->
+    <string id="st_gwd_quests_assault_news_squad_gone">
+        <text>The squad that went to "%s" pulled out and left - the task is removed.</text>
+    </string>
+    <!-- Removed quietly: the faction of the squad is no longer yours or allied -->
+    <string id="st_gwd_quests_assault_news_relation">
+        <text>%s is no longer your ally - the task is removed.</text>
+    </string>
+    <!-- Removed quietly: the point is gone -->
+    <string id="st_gwd_quests_assault_news_point_gone">
+        <text>The point the squad went to take is gone - the task is removed.</text>
+    </string>
+
+    <!-- The option on the tab "Quests" -->
+    <string id="ui_mm_gwd_quests_assault_enabled">
+        <text>Offer the task "Assault support"</text>
+    </string>
+    <string id="ui_mm_gwd_quests_assault_enabled_hint">
+        <text>An example quest in an addon: the commander of a squad of your faction or an allied one that goes to take a point from the enemy asks you to help. The payment is money right after the capture (a base - 25000, another point - 15000), a bonus of 10000 for three defenders killed by you personally. One such task at a time, a commander and his squad - not more often than once in 12 game hours. A task already given is not cancelled.</text>
+    </string>
+</string_table>

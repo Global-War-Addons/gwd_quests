@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  Строки квеста «Снабжение» аддона gwd_quests (русский). Общие строки аддона (вкладка настроек) - в st_gwd_quests.xml,
+  строки каждого квеста - в своём файле st_gwd_quests_<квест>.xml: так квесты правятся независимо.
+  Движок читает все text\<язык>\*.xml всех слоёв сам - список файлов не нужен.
+  id начинаются с id аддона и квеста (st_gwd_quests_supply_*, ui_mm_gwd_quests_supply_*): так они не совпадут с чужими
+  и со строками других квестов аддона.
+  Те же id должны быть в text\eng\: отката на другой язык нет, без строки игра покажет её id.
+  %s подставляет task:text(id, ...) скрипта gwd_quests_supply.script (форматирование как у strformat).
+-->
+<string_table>
+    <!-- Квестовый предмет [gwd_quests_supply_box] (configs\mod_system_gwd_quests_supply.ltx): имя и описание -->
+    <string id="st_gwd_quests_supply_box_name">
+        <text>Ящик с припасами</text>
+    </string>
+    <string id="st_gwd_quests_supply_box_descr">
+        <text>Припасы для гарнизона группировки: патроны, медикаменты, продукты. Груз задания «Снабжение» - его нельзя использовать, продать или выбросить. Отнесите ящик командиру отряда-получателя.</text>
+    </string>
+
+    <!-- Задание в ПДА (поля title, descr, ready_descr описания задания в gwd_quests_supply.script) -->
+    <!-- Название квеста: заголовок, пока получатели не выбраны, и заголовок новостей квеста -->
+    <string id="st_gwd_quests_supply_name">
+        <text>Снабжение</text>
+    </string>
+    <!-- Заголовок: %s - доставлено ящиков, %s - всего получателей -->
+    <string id="st_gwd_quests_supply_title">
+        <text>Снабжение: %s из %s</text>
+    </string>
+    <!-- Описание: %s - оставшееся время. Строки целей (по гарнизону на строку) база дописывает под ним сама -->
+    <string id="st_gwd_quests_supply_descr">
+        <text>Отнесите ящики с припасами командирам гарнизонов: подойдите к командиру и побудьте рядом пару секунд - ящик он заберёт сам. Осталось времени: %s.</text>
+    </string>
+    <!-- Готово к сдаче, всё доставлено: %s - доставлено, %s - всего -->
+    <string id="st_gwd_quests_supply_ready_descr">
+        <text>Припасы доставлены: %s из %s. Вернитесь за наградой к любому торговцу группировки.</text>
+    </string>
+    <!-- Готово к сдаче, но часть получателей погибла: %s - доставлено, %s - всего -->
+    <string id="st_gwd_quests_supply_ready_descr_partial">
+        <text>Припасы доставлены не всем: %s из %s - часть отрядов погибла. Награда будет меньше. Вернитесь к любому торговцу группировки.</text>
+    </string>
+    <!-- Строки целей под описанием, по одной на гарнизон. %s - название смарта, %s - имя командира -->
+    <string id="st_gwd_quests_supply_obj">
+        <text>Гарнизон «%s», командир %s</text>
+    </string>
+    <!-- То же, когда имени командира нет. %s - название смарта -->
+    <string id="st_gwd_quests_supply_obj_noname">
+        <text>Гарнизон «%s»</text>
+    </string>
+    <!-- Получатель погиб до доставки. %s - название смарта -->
+    <string id="st_gwd_quests_supply_obj_lost">
+        <text>Гарнизон «%s»: отряд погиб, ящик списан</text>
+    </string>
+    <!-- Подсказка метки на отряде-получателе: %s - название смарта -->
+    <string id="st_gwd_quests_supply_hint">
+        <text>Доставить припасы: гарнизон «%s»</text>
+    </string>
+
+    <!-- Одно название смарта в кавычках (%s - смарт): список в предложении и новостях («А», «Б» и «В») склеивает
+         addons.tasks.join_text -->
+    <string id="st_gwd_quests_supply_place">
+        <text>«%s»</text>
+    </string>
+
+    <!-- Диалоги (штатные dm_sim_ordered_task_* торговцев) -->
+    <!-- Предложение: %s - смарты получателей, %s - число ящиков, %s - срок, %s - деньги
+         (addons.tasks.reward_text: «25000 руб.»),
+         %s - артефакт награды (addons.tasks.names_text: «Душа») -->
+    <string id="st_gwd_quests_supply_job">
+        <text>Нашим гарнизонам на %s не хватает припасов. Возьми ящики - %s шт. - и отнеси командирам, по ящику на отряд. Срок - %s. Заплачу %s, а если дойдёт до всех, отдам из запасов базы ещё и артефакт: %s.</text>
+    </string>
+    <!-- Ответ НПС, если задание не выдано: получателей не осталось или ящики не выдались -->
+    <string id="st_gwd_quests_supply_refused">
+        <text>Погоди, отправлять пока некуда: гарнизоны на марше. Загляни позже.</text>
+    </string>
+    <string id="st_gwd_quests_supply_complete">
+        <text>Ребята передали спасибо - теперь продержатся. Держи, как договаривались.</text>
+    </string>
+    <string id="st_gwd_quests_supply_abandon_reason">
+        <text>Не донесу я ваши ящики, ищите другого.</text>
+    </string>
+    <string id="st_gwd_quests_supply_abandon_reply">
+        <text>Жаль. Ящики верни - отправим с кем-нибудь ещё.</text>
+    </string>
+
+    <!-- Новости от имени задания (task:news) -->
+    <!-- Выдано: %s - число ящиков, %s - смарты получателей -->
+    <string id="st_gwd_quests_supply_news_given">
+        <text>Получено ящиков с припасами: %s. Отнесите их гарнизонам на %s.</text>
+    </string>
+    <!-- Ящик доставлен: %s - смарт, %s - доставлено, %s - всего -->
+    <string id="st_gwd_quests_supply_news_delivered">
+        <text>Припасы доставлены гарнизону «%s»: %s из %s.</text>
+    </string>
+    <!-- Получатель погиб: %s - смарт -->
+    <string id="st_gwd_quests_supply_news_lost">
+        <text>Гарнизон «%s» погиб - ящик для него списан.</text>
+    </string>
+    <!-- Провал: погибли все получатели -->
+    <string id="st_gwd_quests_supply_news_all_lost">
+        <text>Все отряды-получатели погибли - снабжение сорвано.</text>
+    </string>
+
+    <!-- Окно настроек, вкладка gwd_quests (её подпись ui_mm_gwd_quests - в st_gwd_quests.xml). Подпись строки -
+         ui_mm_<id опции>, подсказка - ui_mm_<id опции>_hint (gw_options.script, ui_mm_opt_main.script) -->
+    <string id="ui_mm_gwd_quests_supply_enabled">
+        <text>Предлагать задание «Снабжение»</text>
+    </string>
+    <string id="ui_mm_gwd_quests_supply_enabled_hint">
+        <text>Пример квеста в аддоне: торговец группировки просит отнести ящики с припасами гарнизонам на двух-трёх ближайших базах. Ящики - предмет задания: их нельзя использовать, продать или выбросить. Уже выданное задание не отменяется.</text>
+    </string>
+</string_table>

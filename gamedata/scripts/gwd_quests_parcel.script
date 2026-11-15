@@ -1,0 +1,879 @@
+-- gwd_quests_parcel - квест торговца «Посылка» аддона gwd_quests (пример квестов в аддонах GlobalWar).
+--
+-- План: plans\addon_quests\plan.md, раздел 11 (журнал: квест №5 «Посылка»). Справочник API:
+-- wiki\doc\addons\howto\quests.md (квестовый предмет, цели reach / fetch, правила сдачи, spawn_squad) и раздел
+-- «Задания (квесты)» в wiki\doc\addons\lua_api.md.
+--
+-- Что видит игрок:
+--   1. Любой торговец группировки игрока в штатном диалоге «Есть работа?» предлагает отнести запечатанную посылку
+--      торговцу нашей группировки на ДРУГОЙ базе. НПС называет базу, локацию, срок и оплату.
+--   2. «Берусь» - игрок получает квестовый предмет «Запечатанная посылка» (секция gwd_quests_parcel от [gw_task_item],
+--      configs\mod_system_gwd_quests_parcel.ltx): его нельзя выбросить, продать, положить в ящик или использовать -
+--      потерять посылку нельзя. Метка задания - на торговце-получателе (торговец упакован с гарнизоном, игрок далеко -
+--      на самой базе).
+--   3. Игрок дошёл до получателя (не дальше DELIVERY_RADIUS метров) с посылкой - задание «готово к сдаче». Сдать можно
+--      ТОЛЬКО торговцу базы-получателя: другие торговцы группировки на «Я выполнил задание» говорят, кому нести.
+--      При сдаче посылка уходит (база удаляет предмет [gw_task_item]), игроку - деньги.
+--   4. Засада (AMBUSH_CHANCE процентов выдач): на маршруте у промежуточного смарта игрока ждёт отряд враждебной
+--      группировки. Подошёл - отряд идёт на игрока, на нём красная метка, новость «Засада!», оплата растёт на
+--      REWARD.ambush. Игрок о засаде заранее не знает: в предложении её нет.
+--   5. Отмена - у любого торговца группировки. После любого исхода - снова через COOLDOWN. Одновременно - одна посылка
+--      (одно задание: база не предлагает уже взятое).
+--
+-- Как выбирается получатель (pick_target). База-кандидат: смарт-база нашей группировки (владелец известен), не база
+-- выдавшего, на ней есть торговец группировки - живой отряд или упакованный с гарнизоном (utils.smart_service_squad).
+-- Кандидаты ищутся по «поясам» дальности от локации игрока, берётся первый непустой, в нём - случайная база:
+--   пояс 1 - соседние локации (utils.level_neighbours) - обычный случай: «на другую базу соседней локации»;
+--   пояс 0 - своя локация, база не ближе MIN_LOCAL_DIST метров от игрока (соседей с нашей базой нет);
+--   пояс 2 - локации через одну (нет ни того, ни другого).
+-- Пояс задаёт срок (TIME_LIMIT) и оплату (REWARD.money): дальше - дольше и дороже. Выбора нет - не предлагается.
+--
+-- Почему сдача - правило-функция по базе, а не по id отряда или story id. У торговцев симуляции story id нет, а id
+-- отряда меняется: гарнизон локации, с которой ушёл игрок, упаковывается (sim_garrison_pack), при возвращении
+-- создаётся новый отряд с другим id; торговец погиб - плагин войны сажает нового в слот базы. Поэтому получатель -
+-- «торговец нашей группировки, чей отряд стоит на базе-получателе» (is_recipient), метка ищет его живой отряд
+-- (recipient_squad) и, пока его нет, стоит на самой базе.
+--
+-- База-получатель потеряна (смарт пропал или его владелец известен и это не наша группировка) - ПЕРЕВЫБОР: посылка
+-- предназначена группировке, а не лично торговцу, поэтому её ждёт торговец другой нашей базы (pick_reroute) - от того
+-- места, где игрок сейчас, цель «дойти» снова не выполнена, новость с новой базой:
+--   1. как при выдаче - пояса 1, 0, 2 (случайная база первого непустого);
+--   2. нет - ближайшая локация с нашей базой с торговцем на любом числе переходов (utils.nearest_level: своя локация -
+--      уже без MIN_LOCAL_DIST, затем пояса 1, 2, 3...), на ней - ближайшая к игроку база; затем локации, не связанные
+--      переходами с локацией игрока;
+--   3. нет и их - база выдавшего (посылку вернут туда, откуда взяли: лучше провала).
+-- Оплата - по поясу ИСХОДНОЙ выдачи (data.ring не меняется): дальний получатель не делает доставку дешевле, ближний -
+-- дороже. Срок: осталось меньше нормы пояса новой базы (TIME_LIMIT, дальше второго - ring_time) - продлевается до этой
+-- нормы от текущего момента (новость), иначе прежний; так перевыбор на дальнюю базу не делает задание невыполнимым,
+-- а сократить срок он не может. Злоупотребить нечем: потерю базы игрок не выбирает, а оплата не растёт.
+-- Почему не провал: игрок не виноват в потере базы и уже идёт с посылкой - переадресация честнее и сохраняет квест.
+-- Нашей базы с торговцем не осталось нигде - провал no_recipient с новостью; штрафов за провал у заданий аддонов нет.
+-- Владелец неизвестен (плагин gw_eoc не ответил) - ни перевыбора, ни провала.
+--
+-- Засада (plan_ambush, update_ambush):
+--   - решается при выдаче (on_give) броском AMBUSH_CHANCE; точка - смарт, который не база, не ресурс и не логово
+--     (на базе и ресурсе вражеский отряд затеял бы захват, в логове - бой с мутантами), на локации выдавшего или
+--     получателя, не ближе AMBUSH_END_DIST к обеим базам и с наименьшим крюком: d(A, точка) + d(точка, Б) - d(A, Б)
+--     по глобальным координатам карты (sim_tables.level_offsets) - так точка лежит «между базами» и для соседних
+--     локаций. Крюк больше max(AMBUSH_DETOUR_MIN, AMBUSH_DETOUR_SHARE x d(A, Б)) - не на маршруте. Точки нет - засады нет;
+--   - группировка засады - хозяин ближайшей к точке вражеской базы (game_relations.is_factions_enemies), люди: отряд
+--     силы её атак (sim_squad.get_spawn_section_name). Мутантов в засаде нет вовсе, поэтому опция спавна мутантов
+--     (mm_options enable_spawn_mutants) квест не касается;
+--   - отряд появляется не при выдаче, а когда игрок на локации засады и не ближе AMBUSH_SPAWN_DIST метров к точке:
+--     так он не висит сутками на чужой локации (офлайн-бои, упаковка) и не появляется у игрока на глазах. Создаёт его
+--     база (task:spawn_squad, cleanup = "end"): отряд держится на смарте (scripted_target с меткой удержания
+--     __gw_keep_target - utils.send_squad_to_smart; squad_control плагина gw_eoc такую цель не стирает) и удаляется
+--     по концу задания, если жив (онлайн-отряд - когда уйдёт в офлайн: не на глазах у игрока);
+--   - срабатывает, когда игрок подошёл к отряду на AMBUSH_TRIGGER_DIST метров или отряд потерял бойцов, пока игрок не
+--     дальше AMBUSH_ENGAGE_DIST (снял их издали): цель отряда - игрок (task:send_squad(id, "actor") ->
+--     utils.send_squad_to_actor: scripted_target = "actor", как у охотников gm_actor_hunter, с той же меткой; после
+--     загрузки база ставит цель снова сама, опрос - только страховка, если цель кто-то сбросил), красная метка,
+--     новость, надбавка к оплате. Конец задания - отряд перестаёт преследовать игрока (on_end);
+--   - игрок дошёл до получателя раньше, чем отряд появился, - засады уже не будет.
+--
+-- Крайние случаи:
+--   - между предложением и «Берусь» база-получатель потеряна - отказ «обстановка изменилась»
+--     (gwd_quests_common.accept_draft), следующий разговор предложит новую базу;
+--   - посылка не выдалась (нет секции: DLTX-патч аддона не применился) - выдача отменяется (task:cancel), строка в логе;
+--   - нет свободных id для отряда засады (alife.ltx bound_spawn_squads) - засады нет, строка в логе;
+--   - выдано из кода (addons.tasks.give) без цели - получатель выбирается в on_give, выбора нет - выдача отменяется;
+--   - игрок сменил группировку - провал faction_changed (fail_if базы);
+--   - сейв/лоад - всё в task.data и в записи задания базы (посылка, отряд засады, «дошёл»).
+--
+-- Что показывает (по порядку в файле):
+--   1. квестовый предмет (DLTX-секция от gw_task_item) и task:give_quest_item - снятие по концу делает база;
+--   2. цель с двумя видами reach + fetch и latch = true: «дошёл с посылкой» засчитывается один раз, посылка уходит
+--      при сдаче (fetch take = "turn_in" по умолчанию);
+--   3. turn_in - функция (сдать только получателю), turn_in_refuse_text, return_target и target - функции;
+--   4. time_limit - функция (срок по поясу), time_limit_until = "turn_in" (срок идёт и после «готово»: посылку надо
+--      отдать, а не только донести), reward.money - функция (надбавка за засаду);
+--   5. task:spawn_squad с уборкой по концу, spots - функция (метка на сработавшей засаде), on_end;
+--   6. task:reset_objective - цель снова не выполнена при смене получателя.
+--
+-- Логи - utils.debug (видны при запуске с -logs или -dbgdev), строки начинаются с [addon:gwd_quests] parcel:.
+-- Весь текст для игрока - id строк из gamedata\configs\text\<язык>\st_gwd_quests_parcel.xml.
+
+----------------------------------------------------------------------------------------------------------------------
+-- Имена и числа. Всё, что настраивается, - здесь.
+----------------------------------------------------------------------------------------------------------------------
+local ADDON_ID = "gwd_quests"
+
+-- Имя задания: id задания ПДА и ключ его записи в сейве (m_data.gw_tasks)
+local TASK_ID = "gwd_quests_parcel"
+
+-- Секция квестового предмета «Запечатанная посылка» (configs\mod_system_gwd_quests_parcel.ltx)
+local PARCEL_SECTION = "gwd_quests_parcel"
+
+-- Опция «предлагать квест» на вкладке gwd_quests (её регистрирует gwd_quests_main). Ключ для addons.options.get -
+-- "<вкладка>:<опция>"; галочка хранится в axr_options.ltx, секция [gwd_quests], ключ enable_<id опции>.
+local OPT_TAB = "gwd_quests"
+local OPT_ENABLED_ID = "gwd_quests_parcel_enabled"
+local OPT_ENABLED = OPT_TAB .. ":" .. OPT_ENABLED_ID
+
+local HOUR = 60 * 60
+local DAY = 24 * HOUR
+
+-- Срок по поясу дальности получателя (0 - своя локация, 1 - соседняя, 2 - через одну), игровые секунды. Идёт до сдачи
+-- (time_limit_until = "turn_in")
+local TIME_LIMIT = {[0] = DAY, [1] = DAY + DAY / 2, [2] = 2 * DAY}
+
+-- Перевыбор на базу дальше второго пояса: к сроку второго пояса - столько за каждый следующий переход (ring_time)
+local TIME_PER_FAR_RING = DAY / 2
+
+-- Оплата: деньги по поясу и надбавка за сработавшую засаду. Для сравнения в аддоне: «Снабжение» - 25000 и артефакт за
+-- 2-3 гарнизона, «Оборона» - 40000 и два артефакта; посылка - один переход без поиска товара.
+local REWARD = {money = {[0] = 8000, [1] = 12000, [2] = 16000}, ambush = 8000}
+
+-- Пауза после любого исхода (сдача, провал, отмена) до нового предложения: 12 игровых часов
+local COOLDOWN = 12 * HOUR
+
+-- Своя локация: база-получатель не ближе стольких метров от игрока (иначе «посылка» - соседу торговца)
+local MIN_LOCAL_DIST = 400
+
+-- «Дошёл до получателя»: игрок не дальше стольких метров от торговца (отряд - по командиру онлайн) или от центра базы,
+-- пока живого отряда торговца нет
+local DELIVERY_RADIUS = 25
+
+-- Засада: шанс на выдачу (проценты); точка - не ближе AMBUSH_END_DIST к обеим базам, крюк не больше
+-- max(AMBUSH_DETOUR_MIN, AMBUSH_DETOUR_SHARE x длина маршрута); отряд появляется, когда игрок на локации засады не ближе
+-- AMBUSH_SPAWN_DIST к точке; срабатывает на AMBUSH_TRIGGER_DIST или при потере бойцов, пока игрок не дальше
+-- AMBUSH_ENGAGE_DIST. Метры.
+local AMBUSH_CHANCE = 35
+local AMBUSH_END_DIST = 250
+local AMBUSH_DETOUR_MIN = 300
+local AMBUSH_DETOUR_SHARE = 0.3
+local AMBUSH_SPAWN_DIST = 200
+local AMBUSH_TRIGGER_DIST = 80
+local AMBUSH_ENGAGE_DIST = 200
+local AMBUSH_SPOT = "red_location"
+
+-- Как часто (мс реального времени) опрашивать базу-получателя и засаду
+local UPDATE_PERIOD = 2000
+
+-- Как часто (мс) искать новый отряд торговца-получателя для метки, когда прежнего нет: поиск обходит все отряды
+local SQUAD_LOOKUP_PERIOD = 5000
+
+-- Иконка задания в ПДА и в новостях квеста (configs\ui\textures_descr)
+local TASK_ICON = "ui_inGame2_Gonets_pravosudiya"
+
+----------------------------------------------------------------------------------------------------------------------
+-- 1. Помощники
+----------------------------------------------------------------------------------------------------------------------
+local function log(fmt, ...)
+  utils.debug("[addon:" .. ADDON_ID .. "] parcel: " .. fmt, ...)
+end
+
+-- Общие помощники аддона (gwd_quests_common): уровень объекта, место игрока, названия, владелец и база
+local level_of = gwd_quests_common.level_of
+local actor_place = gwd_quests_common.actor_place
+local level_title = gwd_quests_common.level_title
+local base_title = gwd_quests_common.base_title
+local faction_title = gwd_quests_common.faction_title
+local base_owner = gwd_quests_common.base_owner
+local squad_base = gwd_quests_common.squad_base
+local npc_base = gwd_quests_common.npc_base
+
+-- Позиция серверного объекта на глобальной карте: x, z (y для маршрута не нужен) или nil - смещения уровня нет
+local function global_xz(se_obj)
+  local off = sim_tables.level_offsets[level_of(se_obj)]
+  if not off then
+    return nil
+  end
+  return se_obj.position.x + off[1], se_obj.position.z + off[3]
+end
+
+local function dist_xz(ax, az, bx, bz)
+  local dx, dz = ax - bx, az - bz
+  return math.sqrt(dx * dx + dz * dz)
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 2. Выбор получателя
+--
+-- task.data: base - id базы-получателя; level - её локация; ring - пояс (0, 1, 2); squad - id живого отряда торговца
+-- (nil - упакован); giver_base - база выдавшего (не получатель); faction - группировка игрока при выборе;
+-- actor_level, picked_at - для проверки черновика.
+----------------------------------------------------------------------------------------------------------------------
+
+-- База годится в получатели: смарт есть, она наша (владелец известен), не исключена, на ней есть торговец группировки -
+-- живой или упакованный. Возвращает true и id живого отряда торговца (nil - упакован). gwd_quests_common
+local target_base_ok = gwd_quests_common.trader_base_ok
+
+-- Базы-кандидаты локации: {{id, level}, ...}. near_pos - позиция игрока на этой локации: база ближе MIN_LOCAL_DIST
+-- к нему не берётся (пояс 0)
+local function level_targets(level_id, faction, except, near_pos, out)
+  for _, id in ipairs(utils.level_bases(level_id)) do
+    if target_base_ok(id, faction, except) then
+      local se = alife_object(id)
+      if not near_pos or se.position:distance_to_sqr(near_pos) >= MIN_LOCAL_DIST * MIN_LOCAL_DIST then
+        out[#out + 1] = {id = id, level = level_id}
+      end
+    end
+  end
+  return out
+end
+
+-- Кандидаты первого непустого пояса: список и номер пояса, или nil. Порядок поясов - см. шапку (1, 0, 2).
+local function candidates(faction, except)
+  local pos, start = actor_place()
+  if not pos or not start or not faction or not sim_brain.initialized then
+    return nil
+  end
+  local neighbours = utils.level_neighbours(start)
+  local out = {}
+  for _, lvl in ipairs(neighbours) do
+    level_targets(lvl, faction, except, nil, out)
+  end
+  if #out > 0 then
+    return out, 1
+  end
+  level_targets(start, faction, except, pos, out)
+  if #out > 0 then
+    return out, 0
+  end
+  local seen = {[start] = true}
+  for _, lvl in ipairs(neighbours) do
+    seen[lvl] = true
+  end
+  for _, lvl in ipairs(neighbours) do
+    for _, far in ipairs(utils.level_neighbours(lvl)) do
+      if not seen[far] then
+        seen[far] = true
+        level_targets(far, faction, except, nil, out)
+      end
+    end
+  end
+  if #out > 0 then
+    return out, 2
+  end
+  return nil
+end
+
+-- Получатель: {base, level, ring, squad} - случайная база первого непустого пояса, или nil
+local function pick_target(faction, except)
+  local list, ring = candidates(faction, except)
+  if not list then
+    return nil
+  end
+  local c = list[math.random(1, #list)]
+  local _, squad = target_base_ok(c.id, faction, except)
+  return {base = c.id, level = c.level, ring = ring, squad = squad}
+end
+
+-- Норма срока пояса (игровые секунды): TIME_LIMIT, дальше второго - + TIME_PER_FAR_RING за переход
+local function ring_time(ring)
+  ring = ring or 2
+  if TIME_LIMIT[ring] then
+    return TIME_LIMIT[ring]
+  end
+  return TIME_LIMIT[2] + math.max(0, ring - 2) * TIME_PER_FAR_RING
+end
+
+-- Ближайшая к игроку база из списка {{id, level}, ...} (глобальная карта; без смещения уровня - в конце): {id, level}
+local function nearest_candidate(list)
+  local sim = alife()
+  local se_actor = sim and sim:actor()
+  local ax, az
+  if se_actor then
+    ax, az = global_xz(se_actor)
+  end
+  local best, best_d
+  for _, c in ipairs(list) do
+    local se = alife_object(c.id)
+    local x, z
+    if se and ax then
+      x, z = global_xz(se)
+    end
+    local d = x and dist_xz(ax, az, x, z) or math.huge
+    if not best or d < best_d or (d == best_d and c.id < best.id) then
+      best, best_d = c, d
+    end
+  end
+  return best
+end
+
+-- Перевыбор дальше поясов выдачи (шапка, «ПЕРЕВЫБОР», шаг 2): ближайшая локация с базой-кандидатом на любом числе
+-- переходов от игрока (своя - без MIN_LOCAL_DIST), на ней - ближайшая база; нет - локации, не связанные переходами.
+-- {base, level, ring, squad} или nil
+local function far_target(faction, except)
+  local _, start = actor_place()
+  if not start then
+    return nil
+  end
+  local function has_target(lvl)
+    return #level_targets(lvl, faction, except, nil, {}) > 0
+  end
+  local lvl, ring = utils.nearest_level(start, has_target, #sim_tables.active_levels)
+  local list = {}
+  if lvl then
+    level_targets(lvl, faction, except, nil, list)
+  else
+    -- локации без переходов от игрока: все остальные локации со смартами симуляции; пояс - как у самой дальней (3+)
+    local seen = {}
+    local board = SIMBOARD
+    for _, d in pairs(board and board.smarts or {}) do
+      local l = level_of(d.smrt)
+      if l and not seen[l] then
+        seen[l] = true
+        level_targets(l, faction, except, nil, list)
+      end
+    end
+    ring = math.max(3, #sim_tables.active_levels)
+  end
+  local c = nearest_candidate(list)
+  if not c then
+    return nil
+  end
+  local _, squad = target_base_ok(c.id, faction, except)
+  return {base = c.id, level = c.level, ring = ring, squad = squad}
+end
+
+-- Новый получатель при потере базы (шапка, «ПЕРЕВЫБОР»): пояса выдачи, затем дальше, затем база выдавшего; или nil
+local function pick_reroute(faction, giver_base)
+  local t = pick_target(faction, giver_base) or far_target(faction, giver_base)
+  if not t and giver_base then
+    t = far_target(faction, nil)
+  end
+  return t
+end
+
+-- Записать получателя в данные задания (до выдачи task.data - черновик следующей выдачи)
+local function set_target(data, t)
+  data.base, data.level, data.ring, data.squad = t.base, t.level, t.ring, t.squad
+end
+
+local function prepare(task, npc)
+  local data = task.data
+  local faction = utils.actor_base_faction()
+  local except = npc_base(npc)
+  local t = pick_target(faction, except)
+  if not t then
+    data.base, data.level, data.ring, data.squad = nil, nil, nil, nil
+    log("not offered: no other base of %s with a trader", tostring(faction))
+    return false
+  end
+  set_target(data, t)
+  data.giver_base = except
+  data.faction = faction
+  local _, level_id = actor_place()
+  data.actor_level = level_id
+  data.picked_at = time_global()
+  return true
+end
+
+-- Черновик ещё годится для этого НПС: выбран в этом разговоре (gwd_quests_common.DRAFT_TTL), игрок на той же локации, база всё ещё
+-- получатель. Так текст предложения не прыгает между показами (выбор случайный), а «Берусь» не выдаёт посылку на
+-- потерянную базу. at_accept - для «Берусь»: без срока DRAFT_TTL.
+local function draft_ok(task, npc, at_accept)
+  local data = task.data
+  if not data.base then
+    return false
+  end
+  if not at_accept and not gwd_quests_common.draft_fresh(data) then
+    return false
+  end
+  local _, level_id = actor_place()
+  if data.actor_level ~= level_id then
+    return false
+  end
+  return target_base_ok(data.base, utils.actor_base_faction(), npc_base(npc)) and true or false
+end
+
+-- Для «Берусь»: тот же draft_ok, но без срока DRAFT_TTL - игрок мог читать реплику дольше минуты
+local function draft_ok_at_accept(task, npc)
+  return draft_ok(task, npc, true)
+end
+
+-- Черновик, который назвали игроку (для «Берусь»): база-получатель выбрана. Черновик не привязан к НПС: offer_text
+-- этого разговора собрал его заново, если прежний устарел (DRAFT_TTL)
+local function draft_named(task, npc)
+  return task.data.base ~= nil
+end
+
+-- Живой отряд торговца на базе-получателе сейчас (после распаковки гарнизона id другой) или nil: запомненный отряд с
+-- бойцами, иначе новый поиск не чаще SQUAD_LOOKUP_PERIOD (gwd_quests_common.base_trader_squad)
+local squad_lookup = {next = 0}
+
+local function recipient_squad(task)
+  return gwd_quests_common.base_trader_squad(task.data, task.data.faction,
+    {lookup = squad_lookup, period = SQUAD_LOOKUP_PERIOD, need_npcs = true, log = log})
+end
+
+-- Метка и цель «дойти»: живой отряд торговца-получателя, иначе сама база
+local function recipient_target(task)
+  return recipient_squad(task) or task.data.base
+end
+
+-- НПС - торговец-получатель: наша группировка, роль торговец, его отряд стоит на базе-получателе
+local function is_recipient(task, npc)
+  return task.data.base ~= nil and gwd_quests_common.is_base_trader(npc, task.data.base, task.data.squad)
+end
+
+-- База-получатель потеряна: смарта нет или его владелец известен и это не наша группировка
+local function base_lost(task)
+  local id = task.data.base
+  if not id then
+    return true
+  end
+  local se = alife_object(id)
+  if not (se and IsSmart(se)) then
+    return true
+  end
+  local owner, known = base_owner(id)
+  return known and owner ~= task.data.faction
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 3. Засада
+--
+-- task.data.ambush (nil - засады нет): smart - id смарта-точки; level - его локация; faction, section - группировка и
+-- секция отряда; state - "planned" (ещё не появился) | "spawned" | "gone" (отряд пропал, не сработав) | "missed"
+-- (не появится); squad, squad_name - отряд (имя - проверка, что id не достался другому объекту); size - бойцов при
+-- появлении; triggered - сработала (надбавка к оплате).
+----------------------------------------------------------------------------------------------------------------------
+
+-- Смарт годится в точку засады: не база, не ресурс, не логово (см. шапку)
+local function ambush_smart_ok(smart)
+  if sim_smart.isBase(smart) then
+    return false
+  end
+  if sim_smart.isResource and sim_smart.isResource(smart) then
+    return false
+  end
+  if sim_smart.isLair and sim_smart.isLair(smart) then
+    return false
+  end
+  return true
+end
+
+-- Группировка засады: хозяин ближайшей к точке вражеской базы (люди: не "monster"), у которой есть секция отряда.
+-- Возвращает группировку и секцию или nil
+local function ambush_faction(point, faction)
+  local px, pz = global_xz(point)
+  if not px then
+    return nil
+  end
+  local best, best_d, best_section
+  local board = SIMBOARD
+  for id, data in pairs(board and board.smarts or {}) do
+    local smart = data.smrt
+    if smart and sim_smart.isBase(smart) then
+      local owner, known = base_owner(id)
+      if known and owner and owner ~= faction and owner ~= "monster" and
+        game_relations.is_factions_enemies(owner, faction) then
+        local x, z = global_xz(smart)
+        local d = x and dist_xz(px, pz, x, z)
+        if d and (not best_d or d < best_d) then
+          local section = sim_squad.get_spawn_section_name(owner)
+          if type(section) == "string" and system_ini():section_exist(section) then
+            best, best_d, best_section = owner, d, section
+          end
+        end
+      end
+    end
+  end
+  return best, best_section
+end
+
+-- Точка засады между from (смарт или серверный объект) и to (смарт): id смарта и его локация, или nil и причина
+local function ambush_point(from, to)
+  local ax, az = global_xz(from)
+  local bx, bz = global_xz(to)
+  if not ax or not bx then
+    return nil, "no map offset of a level"
+  end
+  local route = dist_xz(ax, az, bx, bz)
+  local max_detour = math.max(AMBUSH_DETOUR_MIN, route * AMBUSH_DETOUR_SHARE)
+  local levels = {level_of(from)}
+  if level_of(to) ~= levels[1] then
+    levels[2] = level_of(to)
+  end
+  local best, best_detour, best_level
+  for _, lvl in ipairs(levels) do
+    for _, id in ipairs(utils.level_smarts(lvl, ambush_smart_ok)) do
+      local smart = alife_object(id)
+      local x, z
+      if smart then
+        x, z = global_xz(smart)
+      end
+      if x and id ~= from.id and id ~= to.id then
+        local da, db_ = dist_xz(ax, az, x, z), dist_xz(x, z, bx, bz)
+        local detour = da + db_ - route
+        if da >= AMBUSH_END_DIST and db_ >= AMBUSH_END_DIST and detour <= max_detour and
+          (not best_detour or detour < best_detour or (detour == best_detour and id < best)) then
+          best, best_detour, best_level = id, detour, lvl
+        end
+      end
+    end
+  end
+  if not best then
+    return nil, "no smart on the route"
+  end
+  return best, best_level
+end
+
+-- Спланировать засаду на маршрут от from до базы-получателя: task.data.ambush или nil (точки или врага нет)
+local function plan_ambush(task, from)
+  local data = task.data
+  local to = data.base and alife_object(data.base)
+  if not (from and to) then
+    data.ambush = nil
+    return false
+  end
+  local smart_id, level_or_why = ambush_point(from, to)
+  if not smart_id then
+    data.ambush = nil
+    log("no ambush: %s", tostring(level_or_why))
+    return false
+  end
+  local faction, section = ambush_faction(alife_object(smart_id), data.faction)
+  if not faction then
+    data.ambush = nil
+    log("no ambush: no enemy faction with a squad section")
+    return false
+  end
+  data.ambush = {smart = smart_id, level = level_or_why, faction = faction, section = section, state = "planned"}
+  log("ambush planned: %s [%s] at the smart %s (level %s)", faction, section, tostring(smart_id), tostring(level_or_why))
+  return true
+end
+
+-- Живой отряд засады (тот же объект и с бойцами) или nil
+local function ambush_squad(a)
+  local squad = a and a.squad and alife_object(a.squad)
+  if IsSquad(squad) and squad:name() == a.squad_name and squad:npc_count() > 0 then
+    return squad
+  end
+  return nil
+end
+
+local function spawn_ambush(task, a)
+  local squad = task:spawn_squad(a.section, a.smart, {cleanup = "end"})
+  if not squad then
+    a.state = "missed" -- причина (секция, смарт, нет свободных id) - в логе базы
+    log("the ambush squad [%s] is not made at the smart %s", tostring(a.section), tostring(a.smart))
+    return
+  end
+  a.state = "spawned"
+  a.squad, a.squad_name, a.size = squad.id, squad:name(), squad:npc_count()
+  log("ambush squad %s [%s] at the smart %s", tostring(squad.id), a.section, tostring(a.smart))
+end
+
+-- Цель "actor" - через task:send_squad(id, "actor") базы: отряд помечен как удерживаемый заданием, и тик отряда
+-- плагина gw_eoc (SquadTick::control) не стирает его scripted_target (без пометки стирал на каждом апдейте - засада
+-- не преследовала игрока); после загрузки база ставит цель снова сама (restore_pins)
+local function trigger_ambush(task, a, squad)
+  a.triggered = true
+  task:send_squad(squad.id, "actor")
+  log("ambush triggered: squad %s", tostring(squad.id))
+  task:news(task:text("st_gwd_quests_parcel_news_ambush", faction_title(a.faction)))
+  task:refresh()
+end
+
+-- Опрос засады (on_update): появление, срабатывание, преследование
+local function update_ambush(task)
+  local a = task.data.ambush
+  if not a then
+    return
+  end
+  if a.state == "planned" then
+    if task:status() ~= "active" then
+      a.state = "missed" -- игрок уже у получателя
+      return
+    end
+    local d = utils.object_distance(0, a.smart)
+    if d and d >= AMBUSH_SPAWN_DIST then
+      spawn_ambush(task, a)
+    end
+    return
+  end
+  if a.state ~= "spawned" then
+    return
+  end
+  local squad = ambush_squad(a)
+  if not squad then
+    if not a.triggered then
+      a.state = "gone"
+      log("the ambush squad %s is gone before the ambush", tostring(a.squad))
+    end
+    return
+  end
+  if a.triggered then
+    -- цель "actor" не в сейве отряда: база ставит её после загрузки сама, здесь - страховка (кто-то сбросил цель)
+    if squad.scripted_target ~= "actor" then
+      task:send_squad(squad.id, "actor")
+    end
+    return
+  end
+  local d = utils.object_distance(0, squad.id)
+  if d and (d <= AMBUSH_TRIGGER_DIST or (squad:npc_count() < (a.size or 0) and d <= AMBUSH_ENGAGE_DIST)) then
+    trigger_ambush(task, a, squad)
+  end
+end
+
+-- Метка на сработавшей засаде (spots задания)
+local function ambush_spots(task)
+  local a = task.data.ambush
+  local squad = a and a.triggered and ambush_squad(a)
+  if not squad then
+    return nil
+  end
+  return {{target = squad.id, type = AMBUSH_SPOT, hint = task:text("st_gwd_quests_parcel_ambush_hint",
+    faction_title(a.faction))}}
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 4. Перевыбор получателя
+----------------------------------------------------------------------------------------------------------------------
+
+-- База-получатель потеряна - новый получатель от места игрока (pick_reroute); нет нигде - task.data.no_recipient
+-- (провал в fail). Оплата - по прежнему поясу, срок - не меньше нормы пояса новой базы (шапка, «ПЕРЕВЫБОР»)
+local function check_recipient(task)
+  local data = task.data
+  if data.no_recipient or not base_lost(task) then
+    return
+  end
+  -- Первые секунды после загрузки симуляция не готова: списки баз неполные, candidates отдаёт nil - это не «нашей базы
+  -- не осталось» (провал no_recipient), а «ещё рано»: перевыбор - на следующем опросе
+  if not sim_brain.initialized then
+    return
+  end
+  local old = data.base
+  local t = pick_reroute(data.faction, data.giver_base)
+  if not t then
+    data.no_recipient = true
+    log("the base %s is lost, no other base with a trader on any level", tostring(old))
+    return
+  end
+  -- Пояс - прежний: от него оплата (reward_money); новый получатель может быть ближе или дальше
+  local ring = data.ring
+  set_target(data, t)
+  data.ring = ring
+  -- Срок: не меньше нормы пояса новой базы от текущего места игрока (только продление)
+  local norm = ring_time(t.ring)
+  local left = task:time_left()
+  local extended = left ~= nil and left < norm and task:set_time_limit(norm)
+  log("the base %s is lost: the new recipient is the trader of the base %s (level %s, ring %s), time left %s%s",
+    tostring(old), tostring(t.base), tostring(t.level), tostring(t.ring), tostring(left),
+    extended and (", extended to " .. tostring(norm)) or "")
+  -- засада, которой ещё нет, - на новый маршрут (от игрока); появившийся отряд остаётся до конца задания
+  local a = data.ambush
+  if a and a.state == "planned" then
+    local sim = alife()
+    plan_ambush(task, sim and sim:actor())
+  end
+  task:reset_objective("deliver")
+  task:news(task:text("st_gwd_quests_parcel_news_rerouted", base_title(old), base_title(t.base), level_title(t.level)))
+  if extended then
+    task:news(task:text("st_gwd_quests_parcel_news_time_extended", addons.tasks.format_time(norm, {dot = false})))
+  end
+  task:refresh()
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 5. Награда и тексты
+----------------------------------------------------------------------------------------------------------------------
+local function reward_money(task)
+  local data = task.data
+  local money = REWARD.money[data.ring or 2] or REWARD.money[2]
+  if data.ambush and data.ambush.triggered then
+    money = money + REWARD.ambush
+  end
+  return money
+end
+
+-- Оплата для текста: «12000 руб.» ({dot = false}: строки ставят свою точку после %s)
+local money_text = gwd_quests_common.reward_text
+
+local function time_limit(task)
+  return TIME_LIMIT[task.data.ring or 2] or TIME_LIMIT[2]
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 6. Правила НПС: предлагает любой торговец группировки игрока, у которого есть получатель (база выдавшего
+-- исключена); сдать - только получателю; отменить - у любого торговца группировки; остальные торговцы на «Я выполнил»
+-- говорят, кому нести.
+----------------------------------------------------------------------------------------------------------------------
+local TRADERS = {role = "trader", faction = "actor"}
+local GIVERS = {role = "trader", faction = "actor", check = function(npc, task)
+  return candidates(utils.actor_base_faction(), npc_base(npc)) ~= nil
+end}
+
+----------------------------------------------------------------------------------------------------------------------
+-- 7. Описание задания (wiki\doc\addons\lua_api.md, «Задания (квесты)»). Функции def база зовёт защищённо: ошибка в них -
+-- строка [addon:gwd_quests] в логе и безопасное значение.
+----------------------------------------------------------------------------------------------------------------------
+local TASK_DEF = {
+  -- Заголовок: до выбора базы (новости до выдачи) - название квеста, после - с базой получателя
+  title = function(task)
+    if task.data.base then
+      return task:text("st_gwd_quests_parcel_title", base_title(task.data.base))
+    end
+    return "st_gwd_quests_parcel_name"
+  end,
+  descr = function(task)
+    local data = task.data
+    return task:text("st_gwd_quests_parcel_descr", base_title(data.base), level_title(data.level),
+      addons.tasks.format_time(task:time_left() or time_limit(task), {dot = false}))
+  end,
+  ready_descr = function(task)
+    return task:text("st_gwd_quests_parcel_ready", base_title(task.data.base), money_text(task))
+  end,
+  icon = TASK_ICON,
+
+  givers = GIVERS,
+  turn_in = function(npc, task)
+    return is_recipient(task, npc)
+  end,
+  turn_in_refuse = TRADERS,
+  turn_in_refuse_text = function(task, npc)
+    return task:text("st_gwd_quests_parcel_turn_in_refuse", base_title(task.data.base))
+  end,
+  cancel = TRADERS,
+  -- Отмена и у готового: срок идёт до сдачи, а торговца-получателя может не оказаться на месте (погиб, нового ещё нет)
+  cancel_when_ready = true,
+
+  -- Главная метка и метка «вернитесь» - на получателе (отряд торговца, иначе база); метка засады - spots
+  target = recipient_target,
+  return_target = recipient_target,
+  spots = ambush_spots,
+
+  -- Повтор: после любого исхода - через COOLDOWN
+  repeatable = true,
+  retry = true,
+  cooldown = COOLDOWN,
+
+  -- Предлагать, только если опция включена (получателя для конкретного торговца проверяет givers.check)
+  available = function(task)
+    return addons.options.get(OPT_ENABLED) and true or false
+  end,
+
+  -- Реплика торговца: база, локация, срок, оплата (без надбавки: о засаде он не знает)
+  offer_text = function(task, npc)
+    if not (draft_ok(task, npc) or prepare(task, npc)) then
+      return nil -- получателя нет (givers уже проверил) - база возьмёт текст по умолчанию
+    end
+    local data = task.data
+    return task:text("st_gwd_quests_parcel_job", base_title(data.base), level_title(data.level),
+      addons.tasks.format_time(time_limit(task), {dot = false}), money_text(task))
+  end,
+
+  -- «Берусь»: только на условиях, которые НПС назвал (gwd_quests_common.accept_draft): названный черновик не годится -
+  -- отказ «обстановка изменилась», следующий разговор предложит новые условия; черновика нет - выбор сейчас, нет
+  -- выбора - свой отказ квеста
+  on_accept = function(task, npc)
+    return gwd_quests_common.accept_draft(task, npc, draft_named, draft_ok_at_accept, prepare,
+      "st_gwd_quests_parcel_refused")
+  end,
+
+  -- Выдано (из диалога или кодом): получатель, если его не выбрал диалог; посылка; бросок засады
+  on_give = function(task)
+    local data = task.data
+    if not data.base then
+      prepare(task, nil)
+    end
+    if not data.base then
+      utils.warn("[addon:%s] parcel: no recipient base: the task is not given", ADDON_ID)
+      task:cancel()
+      return
+    end
+    -- remove не задан ("end"): посылку, если она ещё у игрока, база снимет при любом конце выдачи
+    if task:give_quest_item(PARCEL_SECTION, 1) < 1 then
+      utils.warn("[addon:%s] parcel: the parcel [%s] is not given (no section?): the task is not given", ADDON_ID,
+        PARCEL_SECTION)
+      task:cancel()
+      return
+    end
+    data.ambush, data.no_recipient = nil, nil
+    if math.random(1, 100) <= AMBUSH_CHANCE then
+      local giver = data.giver_base and alife_object(data.giver_base)
+      local sim = alife()
+      plan_ambush(task, giver or (sim and sim:actor()))
+    end
+    log("given: to the trader of the base %s (%s), level %s, ring %s, squad %s, giver %s, ambush %s", tostring(data.base),
+      base_title(data.base), tostring(data.level), tostring(data.ring), tostring(data.squad), tostring(data.giver_base),
+      data.ambush and tostring(data.ambush.smart) or "no")
+  end,
+
+  -- Одна цель: дойти до получателя с посылкой. reach + fetch база проверяет сама; latch = true - «дошёл» засчитан
+  -- один раз (без него fetch делает цель «живой», а уход от торговца на пару шагов снимал бы «готово»). Посылка
+  -- уходит при сдаче (fetch take = "turn_in" по умолчанию; [gw_task_item] база удаляет)
+  objectives = {
+    {
+      id = "deliver",
+      text = function(task)
+        return task:text("st_gwd_quests_parcel_obj", base_title(task.data.base))
+      end,
+      reach = {target = recipient_target, radius = DELIVERY_RADIUS},
+      fetch = {section = PARCEL_SECTION, count = 1},
+      latch = true
+    }
+  },
+
+  -- Опрос базы-получателя и засады - и после «готово» (база может пасть, засада - догнать игрока у получателя)
+  on_update = function(task)
+    check_recipient(task)
+    update_ambush(task)
+  end,
+  update_period = UPDATE_PERIOD,
+
+  -- Реплики штатных диалогов: сдача, отмена
+  complete_text = "st_gwd_quests_parcel_complete",
+  abandon_reason = "st_gwd_quests_parcel_abandon_reason",
+  abandon_reply = "st_gwd_quests_parcel_abandon_reply",
+
+  -- Срок по поясу, идёт до сдачи
+  time_limit = time_limit,
+  time_limit_until = "turn_in",
+  -- Игрок сменил группировку - посылка чужой группировки
+  fail_if = {faction_changed = true},
+  -- Нашей базы с торговцем не осталось (check_recipient)
+  fail = function(task)
+    if task.data.no_recipient then
+      return "no_recipient"
+    end
+    return false
+  end,
+  on_fail = function(task, reason)
+    log("failed: %s", tostring(reason))
+    if reason == "no_recipient" then
+      task:news("st_gwd_quests_parcel_news_no_recipient")
+    end
+  end,
+  on_cancel = function(task, npc)
+    log("cancelled at %s", npc and npc:name() or "nil")
+  end,
+  -- Любой конец: отряд засады перестаёт преследовать игрока (база удалит его, когда он уйдёт в офлайн)
+  on_end = function(task, result)
+    local a = task.data.ambush
+    local squad = ambush_squad(a)
+    if squad and a.triggered then
+      utils.send_squad_to_smart(squad, alife_object(a.smart))
+    end
+  end,
+
+  -- Награда: деньги по поясу и надбавка за засаду (функция - база зовёт её при сдаче и для reward_text)
+  reward = {money = reward_money},
+  on_reward = function(task, given, npc)
+    local a = task.data.ambush
+    log("reward: money %s, ambush %s", tostring(given.money), a and (a.triggered and "triggered" or a.state) or "no")
+  end
+}
+
+----------------------------------------------------------------------------------------------------------------------
+-- 8. Регистрация (зовёт on_load точки входа gwd_quests_main, список QUESTS)
+----------------------------------------------------------------------------------------------------------------------
+function register(ctx)
+  log("register: version %s", ctx.version)
+
+  -- Опция: подпись - строка ui_mm_<id опции>, подсказка - ui_mm_<id опции>_hint (st_gwd_quests_parcel.xml)
+  addons.options.register(OPT_TAB, {id = OPT_ENABLED_ID, typ = "check", default = true})
+
+  if not addons.register_task then
+    utils.warn("[addon:%s] parcel: addons.register_task is missing (an old version of the game): the quest is skipped",
+      ADDON_ID)
+    return
+  end
+  if not addons.register_task(TASK_ID, TASK_DEF) then
+    utils.warn("[addon:%s] parcel: the task %s is not registered (the reason is above)", ADDON_ID, TASK_ID)
+  end
+end

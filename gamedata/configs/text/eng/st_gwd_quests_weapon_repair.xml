@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  Strings of the quest "Repair the weapon" of the addon gwd_quests (English). The common strings of the addon (the
+  options tab) are in st_gwd_quests.xml, the strings of every quest - in its own file st_gwd_quests_<quest>.xml.
+  The ids start with the ids of the addon and of the quest (st_gwd_quests_weapon_repair_*,
+  ui_mm_gwd_quests_weapon_repair_*). The same ids must be in text\rus\.
+  %s is filled by task:text(id, ...) of gwd_quests_weapon_repair.script (formatted as by strformat). The name of the
+  weapon comes from inv_name of its section (addons.tasks.item_name), the reward - as one line
+  (addons.tasks.reward_text). The time and the reward have no dot of their own: the string puts it. A % sign after a
+  number is "%%".
+-->
+<string_table>
+    <string id="st_gwd_quests_weapon_repair_name">
+        <text>Repair the weapon</text>
+    </string>
+    <string id="st_gwd_quests_weapon_repair_title">
+        <text>Repair the weapon: %s</text>
+    </string>
+    <string id="st_gwd_quests_weapon_repair_descr">
+        <text>%s gave you his weapon - "%s" - and asks you to bring it back fully repaired, at 100%% condition. A mechanic can fix it (he will pay the repair back) or you can do it yourself with repair kits. It must be this very gun, and only he takes it. Time left: %s.</text>
+    </string>
+    <string id="st_gwd_quests_weapon_repair_obj_repair">
+        <text>Repair "%s": condition %s%% of 100%%</text>
+    </string>
+    <string id="st_gwd_quests_weapon_repair_obj_where">
+        <text>Get "%s" back: it is %s</text>
+    </string>
+    <string id="st_gwd_quests_weapon_repair_obj_gone">
+        <text>"%s" is lost</text>
+    </string>
+    <string id="st_gwd_quests_weapon_repair_hint">
+        <text>"%s": %s</text>
+    </string>
+    <string id="st_gwd_quests_weapon_repair_where_ground">
+        <text>lying on the ground</text>
+    </string>
+    <string id="st_gwd_quests_weapon_repair_where_npc">
+        <text>with %s</text>
+    </string>
+    <string id="st_gwd_quests_weapon_repair_where_corpse">
+        <text>on the body of %s</text>
+    </string>
+    <string id="st_gwd_quests_weapon_repair_where_stash">
+        <text>in a stash</text>
+    </string>
+    <string id="st_gwd_quests_weapon_repair_ready">
+        <text>The weapon is as good as new. Take it back to its owner (%s) - he is marked on the map. Payment: %s.</text>
+    </string>
+    <string id="st_gwd_quests_weapon_repair_npc">
+        <text>stalker</text>
+    </string>
+    <string id="st_gwd_quests_weapon_repair_job">
+        <text>My gun is falling apart - "%s" is about to jam for good. Take it to a mechanic and have it fixed, I'll make do with a spare meanwhile. I'll pay the repair back and add something for a master's job. You can patch it up yourself with repair kits too, but then I'll pay less. Just bring it back as good as new. You have %s. Pay - %s.</text>
+    </string>
+    <string id="st_gwd_quests_weapon_repair_refused">
+        <text>Wait, never mind - I've changed my gun. Come back later.</text>
+    </string>
+    <string id="st_gwd_quests_weapon_repair_complete_master">
+        <text>Wow, brand new! You can tell a master did it. Here, you've earned it, and the repair is on me too.</text>
+    </string>
+    <string id="st_gwd_quests_weapon_repair_complete_self">
+        <text>All done? Fine, thanks. Here's for your work.</text>
+    </string>
+    <string id="st_gwd_quests_weapon_repair_abandon_reason">
+        <text>I can't get it repaired. Take your gun back.</text>
+    </string>
+    <string id="st_gwd_quests_weapon_repair_abandon_reply">
+        <text>Eh... Fine, give it here, I'll figure something out.</text>
+    </string>
+    <string id="st_gwd_quests_weapon_repair_news_master">
+        <text>A mechanic repaired "%s" for %s RU. %s will pay this back when you return it.</text>
+    </string>
+    <string id="st_gwd_quests_weapon_repair_news_lost">
+        <text>Weapon lost: "%s" is gone. %s won't forgive you - he is no longer your friend.</text>
+    </string>
+    <string id="st_gwd_quests_weapon_repair_news_giver_dead">
+        <text>%s is dead or gone - there is nobody to return "%s" to.</text>
+    </string>
+    <string id="st_gwd_quests_weapon_repair_news_time">
+        <text>Time is up - %s never got his "%s" back.</text>
+    </string>
+    <string id="ui_mm_gwd_quests_weapon_repair_enabled">
+        <text>Offer the task "Repair the weapon"</text>
+    </string>
+    <string id="ui_mm_gwd_quests_weapon_repair_enabled_hint">
+        <text>An example quest of an addon: a stalker of your or a friendly faction (not a mechanic, not a leader) gives you his weapon in bad condition - repair it and bring it back at 100% condition. At a mechanic the repair is paid back plus a bonus for a master's job, with repair kits the pay is smaller. Lose the weapon - the task fails and the stalker is no longer your friend. One stalker offers it at most once in 2 game days. A task already given is not cancelled.</text>
+    </string>
+</string_table>

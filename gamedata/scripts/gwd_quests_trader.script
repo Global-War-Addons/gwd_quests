@@ -1,0 +1,600 @@
+-- gwd_quests_trader - квест лидера «Новый торговец» аддона gwd_quests (пример квестов в аддонах GlobalWar).
+--
+-- План: plans\addon_quests\plan.md, разделы 3а (API квестов), 9.2 (второй этап), 10 (идея 11). Справочник API:
+-- wiki\doc\addons\howto\quests.md, раздел «Задания (квесты)» в wiki\doc\addons\lua_api.md.
+--
+-- Что делает. Лидер группировки игрока в штатном диалоге «Есть работа?» предлагает нанять торговца на базу, где
+-- его нет. Торговец появляется тем же механизмом, что и при найме через командира отряда на базе: квест зовёт
+-- utils.hire_smart_trader (dialogs_spawn_trader_on_smart.hire_on_smart -> sim_smart.spawnTraderOnSmart, как диалог
+-- allow_spawn_tarder_for_smart): слот торговца в sim_smart.uniqueSmarts, проверка служебных отрядов плагином gw_eoc,
+-- отряд <группировка>_sim_squad_trader. Нет живого НПС-лидера (погиб, лидеры выключены при создании игры, лидер - сам
+-- игрок: купил лидерство, убил лидера и занял его место, начал игру лидером) - задание предлагает, принимает и
+-- отменяет любой торговец группировки (utils.faction_has_npc_leader).
+--   - Цель - база группировки игрока без торговца: на локации игрока, иначе на ближайшей (до SEARCH_RINGS колец
+--     соседства). Своих баз без торговца нет - нужна база: цель - ближайшая вражеская или ничья база без торговца,
+--     её сначала надо захватить.
+--   - Этапы: «захватить» (только если база не наша) -> «собрать деньги» -> готово к сдаче. Готово к сдаче - значит
+--     сдать можно прямо сейчас: база наша, торговца на ней нет, деньги на найм у игрока есть. Цена найма - та же,
+--     что берёт диалог командира отряда на базе: её отдаёт база (utils.smart_trader_cost), своего числа у квеста нет.
+--     Потеряли базу - задание возвращается на этап «захватить», потратили деньги - на этап «собрать деньги».
+--   - Сдача - лидеру группировки (НПС-лидера нет - любому торговцу группировки): торговца нанимает функция базы
+--     utils.hire_smart_trader (тот же найм, что в диалоге базы; она же списывает цену найма), на базе ставится метка
+--     торговца. Не хватает денег - задание не сдаётся (у лидера нет строки сдачи), описание задания пишет, сколько
+--     нужно и сколько есть.
+--   - Награда сверх торговца (таблица REWARD) - возврат части денег из казны группировки и инструменты, которые
+--     торговец привёз на базу («Ремнабор» для оружия и «Швейный набор» для брони); плюс метка торговца на карте.
+--   - Срок - 3 игровых дня на всё задание, включая сбор денег (time_limit_until = "turn_in").
+--   - Повторяемое: пока у группировки есть базы без торговца. База с нанятым торговцем целью больше не будет
+--     (торговец на ней уже есть). После провала или отмены можно взять снова.
+--
+-- Почему этап «собрать деньги», а не проверка денег только при сдаче. «Готово к сдаче» в API квестов - то состояние,
+-- в котором задание можно сдать; база ставит метку «вернитесь» на лидере по правилу turn_in, и это правило должно
+-- быть верным, иначе метки нет. Пока денег нет, задание стоит на этапе «собрать деньги»: его можно отменить у лидера
+-- (отмена готового задания базой не предлагается), описание пишет сумму. Деньги появились - задание само становится
+-- «готово к сдаче», метка - на лидере.
+--
+-- Крайние случаи:
+--   - база перестала быть нашей на любом этапе (враг отбил, игрок сменил группировку) - этап «захватить»;
+--   - торговца на базу наняли в обход задания (диалог командира отряда на базе) - задание снято (провал
+--     has_trader) с сообщением: цель достигнута без него;
+--   - база пропала из игры (смарт удалён) - провал no_base;
+--   - лидер погиб или игрок сам стал лидером - сдать (и отменить) можно любому торговцу группировки;
+--   - выдано из кода (addons.tasks.give), а базы нет - провал no_target;
+--   - сейв/лоад и переход на другой уровень - всё состояние в task.data (сохраняет база), этап - в записи задания.
+--
+-- Что показывает (по порядку в файле):
+--   1. выбор цели с запасным вариантом (своя база -> чужая база) и пропуск этапа при выдаче (task:set_stage /
+--      task:ready в on_give);
+--   2. этапы без целей (objectives): у каждого своё описание и done-функция. Такой этап можно вернуть назад
+--      task:set_stage - выполненная цель (objective) осталась бы выполненной, а done этапа опрашивается заново;
+--   3. правило сдачи с условием when (деньги, база, есть ли НПС-лидер - utils.faction_has_npc_leader) - оно же
+--      правило метки «вернитесь»; отдельное правило выдачи и отмены (лидер, без НПС-лидера - торговцы);
+--   4. дополнительную метку задания (spots) с подсказкой-функцией;
+--   5. действие при сдаче (on_turn_in): найм и списание денег одной функцией базы (utils.hire_smart_trader), а не её
+--      копия; цена найма - тоже из базы (utils.smart_trader_cost), имена предметов награды - addons.tasks.names_text;
+--   6. свой обработчик события шины вне задания (on_game_start): метка торговца снимается, когда база ушла к другой
+--      группировке.
+--
+-- Логи - utils.debug (видны при запуске с -logs или -dbgdev), строки начинаются с [addon:gwd_quests] trader:.
+-- Весь текст для игрока - id строк из gamedata\configs\text\<язык>\st_gwd_quests_trader.xml.
+
+----------------------------------------------------------------------------------------------------------------------
+-- Имена и числа
+----------------------------------------------------------------------------------------------------------------------
+local ADDON_ID = "gwd_quests"
+
+-- Имя задания: id задания ПДА и ключ его записи в сейве (m_data.gw_tasks). Секции в task_manager.ltx нет.
+local TASK_ID = "gwd_quests_trader"
+
+-- Опция «предлагать квест» на вкладке gwd_quests (её регистрирует gwd_quests_main). Ключ для addons.options.get -
+-- "<вкладка>:<опция>"; галочка хранится в axr_options.ltx, секция [gwd_quests], ключ enable_<id опции>.
+local OPT_TAB = "gwd_quests"
+local OPT_ENABLED_ID = "gwd_quests_trader_enabled"
+local OPT_ENABLED = OPT_TAB .. ":" .. OPT_ENABLED_ID
+
+-- Срок: 3 игровых дня, в игровых секундах
+local TIME_LIMIT = 3 * 24 * 60 * 60
+
+-- До какого кольца соседства искать базу (utils.nearest_level: кольцо 0 - локация игрока)
+local SEARCH_RINGS = 3
+
+-- Как часто (мс реального времени) проверять, что база ещё наша и деньги на месте (on_update). Проверка дешёвая:
+-- один смарт и деньги игрока
+local UPDATE_PERIOD = 1000
+
+-- Иконка задания в ПДА и в новостях квеста (configs\ui\textures_descr\ui_actor_newsmanager_icons.xml)
+local TASK_ICON = "ui_inGame2_PD_Traider"
+
+-- Награда при сдаче - вся в одной таблице: возврат части денег из казны группировки и по одному предмету каждой
+-- секции items - ремкомплекты, которые продают торговцы (configs\misc\items\toolkits.ltx): «Ремнабор» (оружие)
+-- и «Швейный набор» (броня). Массив, а не {[секция] = число}: порядок нужен тексту предложения (имена предметов по
+-- порядку - addons.tasks.names_text), а reward.items принимает массив как «по одной штуке каждой секции».
+-- Поменять награду - только здесь: текст предложения и выдача берут её отсюда.
+local REWARD = {money = 10000, items = {"itm_gunsmith_toolkit", "itm_outfit_toolkit"}}
+
+-- Номер слота торговца в спецификации смарта sim_smart.uniqueSmarts[имя] = {trader, mechanic, barmen, medik, unik}:
+-- 1 - торговец нанят (так проверяет и диалог базы, dialogs_spawn_trader_on_smart.smart_has_npc)
+local TRADER_SLOT = 1
+
+-- Метка базы-цели на этапе «собрать деньги» и в «готово к сдаче» (на этапе «захватить» на базе стоит главная метка
+-- задания). Существующий тип из configs\ui\map_spots.xml - своего XML не нужно
+local BASE_SPOT = "green_location"
+
+-- Метка торговца на базе после найма - тот же тип, что база ставит на отрядах торговцев (sim_squad.script). На смарты
+-- база этот тип не ставит, поэтому метка такого типа на смарте - всегда метка этого квеста
+local TRADER_SPOT = "ui_pda2_trader_location"
+
+----------------------------------------------------------------------------------------------------------------------
+-- Помощники
+----------------------------------------------------------------------------------------------------------------------
+local function log(fmt, ...)
+  utils.debug("[addon:" .. ADDON_ID .. "] trader: " .. fmt, ...)
+end
+
+-- Цена найма торговца - та же сумма, что берёт найм в диалоге командира отряда на базе
+-- (dialogs_spawn_trader_on_smart.hire_cost через utils.smart_trader_cost). Спрашиваем каждый раз, а не копируем число
+-- в константу: поменяют цену в базе - квест сам возьмёт новую, и описание, и проверка денег, и списание при найме
+-- (utils.hire_smart_trader берёт ту же цену) не разойдутся.
+local function trader_cost()
+  return utils.smart_trader_cost()
+end
+
+-- У группировки игрока есть живой НПС-лидер (хелпер базы utils.faction_has_npc_leader; "actor" - группировка игрока
+-- сейчас). Нет его, когда лидер погиб (флаг вкладки группировок ПДА), лидеры выключены при создании игры или лидер -
+-- сам игрок (купил лидерство, убил лидера и занял его место, начал игру лидером).
+local function npc_leader()
+  return utils.faction_has_npc_leader("actor")
+end
+
+local function no_npc_leader()
+  return not npc_leader()
+end
+
+-- Локация (id уровня), на которой сейчас игрок; nil - нет ALife
+local function actor_level_id()
+  local sim = alife()
+  local se_actor = sim and sim:actor()
+  if not se_actor then
+    return nil
+  end
+  return game_graph():vertex(se_actor.m_game_vertex_id):level_id()
+end
+
+-- Общие помощники аддона (gwd_quests_common): название локации, название базы, владелец смарта и известен ли он
+-- (nil, false: плагин войны gw_eoc не ответил - неизвестный владелец не засчитывает и не отнимает базу)
+local level_title = gwd_quests_common.level_title
+local base_title = gwd_quests_common.base_title
+local base_owner = gwd_quests_common.base_owner
+
+-- Торговец на базе уже нанят (слот uniqueSmarts). sim_smart.uniqueSmarts читаем каждый раз: при загрузке сейва база
+-- заменяет таблицу целиком, ссылка на старую устарела бы.
+-- Почему слот, а не utils.smart_service_squad (есть ли на смарте живой отряд торговца). Слот - это «место торговца на
+-- базе занято»: его ставит найм (sim_smart.spawnTraderOnSmart), и он не сбрасывается, когда отряд торговца погиб или
+-- ещё не появился (служебные отряды на занятое место возвращает плагин gw_eoc). По тому же слоту отказывает и найм
+-- базы (utils.hire_smart_trader -> "has_npc"). Проверка по отряду сочла бы такую базу свободной, а найм при сдаче
+-- отказал бы - поэтому здесь слот.
+local function has_trader(se_smart)
+  local spec = sim_smart.uniqueSmarts and sim_smart.uniqueSmarts[se_smart:name()]
+  return type(spec) == "table" and spec[TRADER_SLOT] == 1
+end
+
+-- База годится под торговца: объект есть, это смарт, не логово мутантов (диалог базы тоже не нанимает в логово), и
+-- торговца на ней нет. Возвращает серверный объект смарта или nil.
+local function free_base(id)
+  local se = alife_object(id)
+  if not (se and IsSmart(se)) then
+    return nil
+  end
+  if sim_smart.isLair(se) or has_trader(se) then
+    return nil
+  end
+  return se
+end
+
+-- Базы уровня под торговца, которые уже наши (владелец - группировка faction)
+local function own_free_bases(level_id, faction)
+  local out = {}
+  for _, id in ipairs(utils.level_bases(level_id)) do
+    if free_base(id) then
+      local owner, known = base_owner(id)
+      if known and owner == faction then
+        out[#out + 1] = id
+      end
+    end
+  end
+  return out
+end
+
+-- Базы уровня под торговца, которые сначала надо захватить: ничьи и вражеские. Базы нейтралов и союзников не берём:
+-- воевать с ними задание не предлагает.
+local function capture_bases(level_id, faction)
+  local out = {}
+  for _, id in ipairs(utils.level_bases(level_id)) do
+    if free_base(id) then
+      local owner, known = base_owner(id)
+      if known and owner ~= faction and
+        (owner == nil or owner == "none" or game_relations.is_factions_enemies(owner, faction)) then
+        out[#out + 1] = id
+      end
+    end
+  end
+  return out
+end
+
+-- Цель: id базы, id её локации, нужно ли захватывать. Сначала своя база без торговца на ближайшей локации (кольцо 0 -
+-- локация игрока), только если таких нет - ничья или вражеская. На локации - ближайшая к игроку (addons.tasks.nearest).
+-- Пока симуляция не готова (sim_brain.initialized ложно - первые секунды после загрузки), списки баз уровней неполны:
+-- цель не выбираем (is_available базы тоже ждёт инициализацию, это - для выдачи из кода с force).
+local function pick_target(faction)
+  local start = actor_level_id()
+  if not start or not faction or not sim_brain.initialized then
+    return nil
+  end
+  local level_id = utils.nearest_level(start, function(id)
+    return #own_free_bases(id, faction) > 0
+  end, SEARCH_RINGS)
+  if level_id then
+    return addons.tasks.nearest(own_free_bases(level_id, faction)), level_id, false
+  end
+  level_id = utils.nearest_level(start, function(id)
+    return #capture_bases(id, faction) > 0
+  end, SEARCH_RINGS)
+  if level_id then
+    return addons.tasks.nearest(capture_bases(level_id, faction)), level_id, true
+  end
+  return nil
+end
+
+-- Записать цель в данные задания. До выдачи task.data - черновик следующей выдачи (offer_text / on_accept готовят
+-- его, при выдаче он становится данными задания).
+--   base    - id базы-цели;
+--   level   - id её локации;
+--   capture - база при выборе была не наша (текст предложения, лог);
+--   faction - группировка в момент выбора (для лога; «наша» база проверяется по группировке игрока сейчас).
+local function prepare_target(task)
+  local faction = utils.actor_base_faction()
+  local base, level_id, capture = pick_target(faction)
+  local data = task.data
+  if not base then
+    data.base, data.level, data.capture = nil, nil, nil
+    return false
+  end
+  data.base = base
+  data.level = level_id
+  data.capture = capture
+  data.faction = faction
+  return true
+end
+
+-- База-цель сейчас наша: владелец (состояние плагина) - группировка игрока
+local function base_ours(task)
+  local id = task.data.base
+  if not id then
+    return false
+  end
+  local owner, known = base_owner(id)
+  local faction = utils.actor_base_faction()
+  return known and owner ~= nil and owner == faction
+end
+
+-- База-цель потеряна: владелец известен и это не группировка игрока. Неизвестный владелец (плагин войны не ответил) -
+-- не потеря: этап назад не откатывается (base_ours при этом ложно - вперёд этап тоже не идёт)
+local function base_lost(task)
+  local id = task.data.base
+  if not id then
+    return false
+  end
+  local owner, known = base_owner(id)
+  return known == true and owner ~= utils.actor_base_faction()
+end
+
+local function actor_money()
+  return db.actor and db.actor:money() or 0
+end
+
+-- Сдать можно прямо сейчас: база есть и наша, торговца на ней нет, денег хватает. Ещё одно условие - поле
+-- owning_faction серверного объекта смарта: из него sim_smart берёт группировку нанятого торговца
+-- (create_service_squads). После загрузки сейва у смарта, который в этой сессии ещё не обновлялся, поле пустое
+-- (nil), пока плагин войны не обойдёт смарт - найм в такой момент упал бы с ошибкой; сдача ждёт эти секунды.
+local function can_pay(task)
+  local id = task.data.base
+  local se = id and alife_object(id)
+  if not se or has_trader(se) or not base_ours(task) or not actor_has_money(trader_cost()) then
+    return false
+  end
+  return se.owning_faction == utils.actor_base_faction()
+end
+
+-- Подсказка метки базы-цели (spots задания): название базы
+local function base_spot_hint(task, id)
+  return task:text("st_gwd_quests_trader_base_hint", base_title(id))
+end
+
+-- Метка торговца на нанятой базе. Её снимает on_owner_changed (ниже), когда база уйдёт к другой группировке.
+-- Метки на объектах движок сохраняет в сейве сам.
+local function mark_trader(se_smart)
+  if not (level and level.present and level.present()) then
+    return
+  end
+  if level.map_has_object_spot(se_smart.id, TRADER_SPOT) == 0 then
+    level.map_add_object_spot(se_smart.id, TRADER_SPOT,
+      strformat(game.translate_string("st_gwd_quests_trader_spot_hint"), base_title(se_smart.id)))
+  end
+end
+
+-- Опрос задания (on_update, раз в UPDATE_PERIOD мс, и в «готово к сдаче»): вернуть задание на нужный этап.
+-- Вперёд этапы двигают их done-функции (база опрашивает их сама), назад - только здесь.
+local function update(task)
+  local ready = task:status() == "ready"
+  if (ready or task:stage() == "pay") and base_lost(task) then
+    log("base %s is lost: back to the stage capture", tostring(task.data.base))
+    task:set_stage("capture")
+    task:news(task:text("st_gwd_quests_trader_news_base_lost", base_title(task.data.base)))
+  elseif ready and not actor_has_money(trader_cost()) then
+    -- база наша, торговца нет (иначе задание уже провалено условием fail), кончились деньги. Пустое поле
+    -- owning_faction (см. can_pay) назад не возвращает: это секунды после загрузки, сдача просто подождёт
+    log("not enough money (%s of %s): back to the stage pay", tostring(actor_money()), tostring(trader_cost()))
+    task:set_stage("pay")
+    task:news(task:text("st_gwd_quests_trader_news_no_money", trader_cost(), actor_money()))
+  end
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- Правила НПС. Предлагает и отменяет - лидер группировки игрока, а если НПС-лидера нет (погиб, лидеры выключены, лидер
+-- - сам игрок) - любой торговец группировки (NPC_RULE). Сдают тем же НПС, но только когда сдать можно (can_pay).
+-- when = fn(task) - условие спецификации без НПС: такое правило база проверяет и на отрядах симуляции (лидер далеко,
+-- офлайн) и по нему ставит метку «вернитесь». Отмена - без условия can_pay (иначе без денег задание нельзя было бы
+-- отменить).
+----------------------------------------------------------------------------------------------------------------------
+local NPC_RULE = {
+  {role = "leader", faction = "actor", when = npc_leader},
+  {role = "trader", faction = "actor", when = no_npc_leader}
+}
+local TURN_IN_RULE = {
+  {role = "leader", faction = "actor", when = function(task)
+    return npc_leader() and can_pay(task)
+  end},
+  {role = "trader", faction = "actor", when = function(task)
+    return no_npc_leader() and can_pay(task)
+  end}
+}
+
+----------------------------------------------------------------------------------------------------------------------
+-- Описание задания (wiki\doc\addons\lua_api.md, «Задания (квесты)»). Функции def база зовёт защищённо: ошибка в них -
+-- строка [addon:gwd_quests] в логе и безопасное значение.
+----------------------------------------------------------------------------------------------------------------------
+local TASK_DEF = {
+  -- Заголовок: до выбора базы (новости базы до выдачи) - название квеста, после - с названием базы
+  title = function(task)
+    if task.data.base then
+      return task:text("st_gwd_quests_trader_title", base_title(task.data.base))
+    end
+    return "st_gwd_quests_trader_name"
+  end,
+  icon = TASK_ICON,
+
+  givers = NPC_RULE,
+  turn_in = TURN_IN_RULE,
+  cancel = NPC_RULE,
+  -- return_target не задан ("nearest"): метка «вернитесь» - на выдавшем (лидере или, без НПС-лидера, торговце), если
+  -- он принимает сдачу (и офлайн - по его отряду), иначе на ближайшем, кто принимает, на любой локации
+
+  -- Предлагать, только если опция включена и база-цель есть. available база зовёт при открытии списка работ лидера и
+  -- ещё раз при «Берусь»: поиск - базы нескольких локаций, не дороже, чем у «Захвата».
+  available = function(task)
+    if not addons.options.get(OPT_ENABLED) then
+      return false
+    end
+    return pick_target(utils.actor_base_faction()) ~= nil
+  end,
+
+  -- Реплика лидера: цель выбираем уже здесь, чтобы назвать базу. Своя база и база, которую надо взять, - разный текст.
+  offer_text = function(task, npc)
+    if not prepare_target(task) then
+      return nil -- цели нет (available уже проверил) - база возьмёт текст по умолчанию
+    end
+    local data = task.data
+    local id = data.capture and "st_gwd_quests_trader_job_capture" or "st_gwd_quests_trader_job_own"
+    -- names_text - имена предметов по порядку массива: «Ремнабор» и «Швейный набор» (последнее «и» - строка базы)
+    return task:text(id, base_title(data.base), level_title(data.level), trader_cost(), REWARD.money,
+      addons.tasks.names_text(REWARD.items))
+  end,
+
+  -- «Берусь»: цель выбираем заново - между предложением и ответом её могли занять или нанять там торговца
+  on_accept = function(task, npc)
+    if not prepare_target(task) then
+      return false, "st_gwd_quests_trader_refused"
+    end
+    return true
+  end,
+
+  -- Выдано (из диалога или кодом). База уже наша - этап «захватить» пропускаем; и деньги есть - сразу «готово к
+  -- сдаче». task:set_stage / task:ready в on_give разрешены: этап, выбранный здесь, база и начнёт.
+  on_give = function(task)
+    local data = task.data
+    if data.base == nil then
+      prepare_target(task)
+    end
+    log("given: base %s (%s), level %s, capture %s, faction %s", tostring(data.base), base_title(data.base),
+      tostring(data.level), tostring(data.capture), tostring(data.faction))
+    if data.base and base_ours(task) then
+      if can_pay(task) then
+        task:ready()
+      else
+        task:set_stage("pay")
+      end
+    end
+    -- выдача закончена: дальше on_stage сообщает о взятой базе (смена этапа в on_give - не новость)
+    data.started = true
+  end,
+
+  -- Время в описаниях: строки перевода ставят свою точку после %s («Осталось времени: %s.»), а format_time
+  -- заканчивается сокращением с точкой («5 ч. 10 мин.») - {dot = false} отрезает её, иначе вышло бы «мин..»
+  stages = {
+    {
+      -- Захватить базу. Главная метка задания - на базе. Этап без целей: закончен, когда done вернёт true, и его
+      -- можно вернуть назад (update)
+      id = "capture",
+      descr = function(task)
+        return task:text("st_gwd_quests_trader_descr_capture", base_title(task.data.base),
+          level_title(task.data.level), trader_cost(),
+          addons.tasks.format_time(task:time_left() or TIME_LIMIT, {dot = false}))
+      end,
+      target = function(task)
+        return task.data.base
+      end,
+      done = base_ours
+    },
+    {
+      -- Собрать деньги. Главной метки нет (деньги собирают где угодно), база отмечена меткой spots. Закончен, когда
+      -- сдать можно: база наша, торговца нет, деньги есть
+      id = "pay",
+      descr = function(task)
+        return task:text("st_gwd_quests_trader_descr_pay", base_title(task.data.base), level_title(task.data.level),
+          trader_cost(), actor_money(), addons.tasks.format_time(task:time_left() or TIME_LIMIT, {dot = false}))
+      end,
+      done = can_pay
+    }
+  },
+
+  -- Метка базы-цели сверх главной (на этапе «захватить» база - главная цель, и дубль база не ставит). Функция
+  -- зовётся каждую проверку задания - держим её дешёвой
+  spots = function(task)
+    if not task.data.base then
+      return nil
+    end
+    return {{target = task.data.base, type = BASE_SPOT, hint = base_spot_hint}}
+  end,
+
+  -- Новость при взятии базы: этап «собрать деньги» после этапа «захватить» (не в on_give)
+  on_stage = function(task, stage_id, prev_id)
+    log("stage %s -> %s", tostring(prev_id), tostring(stage_id))
+    if task.data.started and stage_id == "pay" and prev_id == "capture" then
+      task:news(task:text("st_gwd_quests_trader_news_base_taken", base_title(task.data.base), trader_cost()))
+    end
+  end,
+
+  -- Готово к сдаче: кому нести деньги - зависит от того, есть ли НПС-лидер
+  ready_descr = function(task)
+    local id = npc_leader() and "st_gwd_quests_trader_ready_leader" or "st_gwd_quests_trader_ready_trader"
+    return task:text(id, base_title(task.data.base), level_title(task.data.level), trader_cost(),
+      addons.tasks.format_time(task:time_left() or 0, {dot = false}))
+  end,
+
+  on_update = update,
+  update_period = UPDATE_PERIOD,
+
+  -- Смена владельца базы-цели (плагин gw_eoc): проверить этап сразу, не дожидаясь опроса. Обработчик зовётся, только
+  -- пока задание активно; вперёд этап сдвинет done на ближайшей проверке задания (task:refresh - сейчас)
+  events = {
+    gw_eoc_smart_owner_changed = function(task, smart_id, old_owner, new_owner)
+      if smart_id == task.data.base then
+        update(task)
+        task:refresh()
+      end
+    end
+  },
+
+  -- Реплики штатных диалогов: сдача, отмена
+  complete_text = "st_gwd_quests_trader_complete",
+  abandon_reason = "st_gwd_quests_trader_abandon_reason",
+  abandon_reply = "st_gwd_quests_trader_abandon_reply",
+
+  -- Срок: 3 игровых дня на всё, включая «готово к сдаче» (собрать деньги - тоже часть задания)
+  time_limit = TIME_LIMIT,
+  time_limit_until = "turn_in",
+
+  -- Свои условия провала: базы нет (выдали кодом без цели; смарт удалён), торговца наняли в обход задания
+  fail = function(task)
+    local id = task.data.base
+    if not id then
+      return "no_target"
+    end
+    local se = alife_object(id)
+    if not se then
+      return "no_base"
+    end
+    if has_trader(se) then
+      return "has_trader"
+    end
+    return false
+  end,
+  on_fail = function(task, reason)
+    log("failed: %s", tostring(reason))
+    if reason == "no_target" then
+      task:news("st_gwd_quests_trader_news_no_target")
+    elseif reason == "no_base" then
+      task:news("st_gwd_quests_trader_news_no_base")
+    elseif reason == "has_trader" then
+      task:news(task:text("st_gwd_quests_trader_news_has_trader", base_title(task.data.base)))
+    end
+  end,
+
+  -- Сдано: найм. Правило turn_in пропускает сдачу, только когда can_pay верно, - здесь повторно не проверяем.
+  -- utils.hire_smart_trader - найм базы для любого смарта (dialogs_spawn_trader_on_smart.hire_on_smart, то же, что
+  -- диалог командира отряда): проверяет смарт, логово, занятый слот и деньги, нанимает (sim_smart.spawnTraderOnSmart)
+  -- и только потом списывает цену найма с новостью о деньгах. Упади найм с ошибкой - база запишет её в лог, а деньги
+  -- останутся у игрока. Отказ (false и причина: "no_smart", "lair", "has_npc", "no_money") после can_pay не ожидается;
+  -- если всё же пришёл - торговца нет и денег не списано: пишем предупреждение, метку не ставим.
+  on_turn_in = function(task, npc)
+    local se = task.data.base and alife_object(task.data.base)
+    if not se then
+      utils.warn("[addon:%s] trader: the base %s is gone at the turn-in: no trader, no payment", ADDON_ID,
+        tostring(task.data.base))
+      return
+    end
+    local cost = trader_cost()
+    local ok, reason = utils.hire_smart_trader(se.id)
+    if not ok then
+      utils.warn("[addon:%s] trader: the hire at the base %s is refused (%s): no trader, no payment", ADDON_ID,
+        tostring(se.id), tostring(reason))
+      return
+    end
+    mark_trader(se)
+    task.data.hired = true
+    log("trader hired at %s (%s) for %d", tostring(se.id), se:name(), cost)
+    task:news(task:text("st_gwd_quests_trader_news_hired", base_title(se.id)))
+  end,
+
+  -- Награда сверх торговца: деньги и ремкомплекты (новости о полученном база пошлёт сама; секции, которой нет в игре,
+  -- база пропустит с предупреждением). Только если торговец нанят (task.data.hired ставит on_turn_in): база выдаёт
+  -- награду после on_turn_in при любом его исходе, а найм мог отказать или упасть с ошибкой - тогда денег за найм не
+  -- списано, и награда была бы ни за что.
+  reward = {
+    money = function(task)
+      return task.data.hired and REWARD.money or 0
+    end,
+    items = function(task)
+      return task.data.hired and REWARD.items or {}
+    end
+  },
+  on_reward = function(task, given, npc)
+    local items = {}
+    for section, n in pairs(given.items or {}) do
+      items[#items + 1] = section .. " x" .. n
+    end
+    log("reward: money %s, %s", tostring(given.money), table.concat(items, ", "))
+  end,
+
+  -- Повторяемое: пока есть базы без торговца (available), после провала и отмены - тоже
+  repeatable = true
+}
+
+----------------------------------------------------------------------------------------------------------------------
+-- Метка торговца вне задания: база нанятого торговца ушла к другой группировке - метку снимаем (торговец нашей
+-- группировки там больше не стоит). Обработчик свой, а не events задания: задание к этому времени давно сдано.
+----------------------------------------------------------------------------------------------------------------------
+local function on_owner_changed(smart_id, old_owner, new_owner)
+  if new_owner ~= nil and new_owner == utils.actor_base_faction() then
+    return
+  end
+  if level and level.present and level.present() and level.map_has_object_spot(smart_id, TRADER_SPOT) ~= 0 then
+    level.map_remove_object_spot(smart_id, TRADER_SPOT)
+    log("base %s went to %s: the trader spot is removed", tostring(smart_id), tostring(new_owner))
+  end
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- Регистрация и старт
+----------------------------------------------------------------------------------------------------------------------
+-- ctx - тот же, что получил on_load точки входа. Задание регистрируется в on_load (а не в on_game_start): при загрузке
+-- сейва задание ПДА создаётся раньше on_game_start, и регистрация к этому моменту уже должна быть.
+function register(ctx)
+  log("register: version %s", ctx.version)
+
+  -- Опция: подпись - строка ui_mm_<id опции>, подсказка - ui_mm_<id опции>_hint (st_gwd_quests_trader.xml)
+  addons.options.register(OPT_TAB, {id = OPT_ENABLED_ID, typ = "check", default = true})
+
+  -- Старая игра без API заданий: квест не регистрируем, в логе - почему
+  if not addons.register_task then
+    utils.warn("[addon:%s] trader: addons.register_task is missing: update the game", ADDON_ID)
+    return
+  end
+  addons.register_task(TASK_ID, TASK_DEF)
+end
+
+-- on_game_start модулей аддона движок вызывает сам при старте или загрузке партии: подписка на смену владельца
+-- смарта для метки торговца (событие шины плагина gw_eoc)
+function on_game_start()
+  RegisterScriptCallback("gw_eoc_smart_owner_changed", on_owner_changed)
+end

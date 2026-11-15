@@ -1,0 +1,691 @@
+-- gwd_quests_contract - квест «Заказ на поставку» аддона gwd_quests (пример квестов в аддонах GlobalWar).
+--
+-- План: plans\addon_quests\plan.md, разделы 3а (API квестов), 9.2 (второй этап, п. 6), 10 (идея 10), 11 (журнал:
+-- переделка «Торгового контракта» в «Заказ на поставку»). Справочник API: wiki\doc\addons\howto\quests.md (виды целей,
+-- fetch, правила НПС, награда) и раздел «Задания (квесты)» в wiki\doc\addons\lua_api.md.
+--
+-- Что делает. Медик, техник (механик) или проводник группировки игрока в диалоге «Есть работа?» заказывает
+-- расходники - конкретные предметы и количество (например, «Аптечка x4 и Антирад x6» или «Набор инструментов для
+-- ремонта оружия x2»). Игрок покупает или находит их и приносит тому, кто заказал.
+--   - Кто выдаёт: роли базы "medic", "mechanic" (механики и техники - одна роль: utils.get_npc_trade_role узнаёт
+--     механика по "mechanic" и "_tech" в имени НПС) и "explorer" (проводник: отряд <группировка>_sim_squad_explorer,
+--     диалог dialogs_explorer). Своих штатных диалогов работ у них нет - задание идёт через общий диалог работ базы
+--     (gw_task_job_dialog). Торговцы и лидеры этот квест не дают. Раненый и сюжетный НПС (get_object_story_id) не
+--     дают - как в «Починить оружие» (gwd_quests_common.npc_eligible).
+--   - Заказ - одна категория расходников (CATEGORIES ниже: медикаменты, еда, патроны, ремонтные наборы) и 1-2
+--     позиции из её списка; количество подбирается так, чтобы базовая цена заказа (cost предметов) попала в диапазон
+--     категории (sum_min..sum_max). Оружие, броня, шлемы, артефакты не заказываются.
+--   - Цели - по одной на позицию заказа: вид fetch (предметы у игрока, база считает их сама). Цель «живая»: продал,
+--     выбросил или съел предмет - цель снова не выполнена, задание откатывается из «готово к сдаче».
+--   - Засчитываются только ЦЕЛЫЕ вещи: полная пачка патронов (ammo_get_count = ammo_box_size), нетронутый
+--     многоразовый предмет (get_remaining_uses = get_max_uses: ремнабор на 3 ремонта, энергетик на 2 глотка). Начатую
+--     пачку заказчик не примет - иначе 1 патрон в коробке оплачивался бы как полная коробка. Квестовые предметы
+--     (quest_item / gw_task_item) не заказываются вовсе: такие секции отсеиваются при выборе заказа. Отбор целых -
+--     фильтр accept цели fetch (функция accepted): база сама считает, проверяет и забирает только такие предметы.
+--   - Купленное у самого заказчика не засчитывается (медики и техники сами торгуют): иначе заказ покупали бы у него же
+--     и тут же сдавали ему - артефакты награды ни за что. Покупки у НПС модуль помнит по id предметов (событие движка
+--     actor_on_trade_deal): и сделанные во время задания (в данных выдачи - переживают сейв), и сделанные до «Берусь»
+--     в этой сессии игры (переносятся в данные выдачи в on_give).
+--   - Сдать и отменить - только тому, кто выдал (turn_in = "giver", cancel = "giver"). Другие медики, техники и
+--     проводники группировки на «Я выполнил задание» отвечают, кому нести (turn_in_refuse_text). Метка - на заказчике
+--     (и офлайн - на его отряде).
+--   - При сдаче заказчику уходят именно засчитанные предметы, начатые остаются у игрока (см. «Почему accept» ниже).
+--   - Срок - 2 игровых дня до готовности (собранный заказ не горит, пока игрок идёт к заказчику).
+--   - Повторяемое: после любого исхода (сдача, провал, отмена) - снова через COOLDOWN (1 игровые сутки).
+--
+-- Оплата (REWARD и поле pay категорий):
+--   - деньги - стоимость товара по цене, за которую его продаёт игроку торговец группировки (cost x pay категории: 1.5
+--     для медикаментов, еды и патронов, 2.5 для ремнаборов - множители «друг» из configs\misc\trade\profiles\*.ltx,
+--     sell_*). Купил у торговца и отнёс - в деньгах вышел в ноль, нашёл сам - заработал;
+--   - главная награда - 2 разных обычных артефакта (gwd_quests_rewards: без трансмутации и уникальных); ранг - по
+--     стоимости заказа: до REWARD.middle_from - младший, от неё - средний. Артефакты выбираются вместе с заказом -
+--     заказчик называет их в предложении.
+--   Для сравнения: продать те же предметы торговцу - 0.4-0.8 цены (buy_*), т.е. в 2-4 раза меньше одних денег заказа.
+--
+-- Почему accept. Без него fetch считает все предметы секции, а сдача (take = "turn_in" по умолчанию) отдаёт НПС первые
+-- `count` из рюкзака - и начатые тоже. Здесь важно, КАКИЕ экземпляры засчитаны и уйдут: только целые и купленные не у
+-- заказчика. Фильтр accept = accepted решает это для базы целиком: «n/N» и готовность - по засчитанным, при сдаче
+-- заказчику уходят ровно `count` засчитанных предметов позиции, остальные той же секции остаются у игрока.
+--
+-- Крайние случаи:
+--   - заказчик погиб или пропал - провал giver_dead (fail_if.giver_dead = "fail") с новостью: сдать заказ некому;
+--   - игрок сменил группировку - провал faction_changed (fail_if базы);
+--   - выдано из кода (addons.tasks.give) без выдавшего - провал no_target (сдать некому); ни одна секция заказа не
+--     нашлась в игре (их удалил другой аддон) - заказ не предлагается, а выданный кодом проваливается no_order;
+--   - сейв/лоад - всё в task.data (сохраняет база): заказ, деньги, артефакты награды, имя заказчика, купленное у него;
+--   - сейв с заданием прежних версий (заказ торговцу другой базы, «Торговый контракт»; то же id задания): сдать -
+--     тому, кто выдал (торговцу), прежней базы-цели больше нет; у «Торгового контракта» без заказа on_load даёт заказ.
+--
+-- Что показывает (по порядку в файле):
+--   1. таблицы заказа (CATEGORIES) и награды (REWARD) в начале модуля - всё, что настраивается, в одном месте;
+--   2. выбор заказа: секции из списка, которые есть в игре (ini:section_exist, inv_name, cost) и не квестовые;
+--   3. правило givers списком ролей ("medic", "mechanic", "explorer") с check(npc, task) - общий диалог работ базы у
+--      НПС без штатных диалогов работ;
+--   4. цели-слоты fetch: число позиций известно только после выбора заказа - лишний слот optional + hidden;
+--      fetch.accept - функция-фильтр: база считает и при сдаче забирает только засчитанные предметы;
+--      show_count = false и свой текст «имя: n/N» из task:progress;
+--   5. turn_in = "giver" / cancel = "giver", turn_in_refuse_text - ответ остальных выдающих, fail_if.giver_dead;
+--   6. своя подписка модуля на событие движка (actor_on_trade_deal в on_game_start) вместе с events задания;
+--   7. список заказа и награду в текстах одной подстановкой %s - addons.tasks.reward_text (имена из inv_name,
+--      «x3», последнее «и» - строки базы), {dot = false} - без точки в конце.
+--
+-- Логи - utils.debug (видны при запуске с -logs или -dbgdev), строки начинаются с [addon:gwd_quests] contract:.
+-- Весь текст для игрока - id строк из gamedata\configs\text\<язык>\st_gwd_quests_contract.xml.
+
+----------------------------------------------------------------------------------------------------------------------
+-- Имена и числа
+----------------------------------------------------------------------------------------------------------------------
+local ADDON_ID = "gwd_quests"
+
+-- Имя задания: id задания ПДА и ключ его записи в сейве (m_data.gw_tasks). Секции в task_manager.ltx нет. Имя
+-- осталось от прежнего «Торгового контракта»: сменить его - потерять задание в старых сейвах и галочку опции.
+local TASK_ID = "gwd_quests_contract"
+
+-- Опция «предлагать квест» на вкладке gwd_quests (её регистрирует gwd_quests_main). Ключ для addons.options.get -
+-- "<вкладка>:<опция>"; галочка хранится в axr_options.ltx, секция [gwd_quests], ключ enable_<id опции>.
+local OPT_TAB = "gwd_quests"
+local OPT_ENABLED_ID = "gwd_quests_contract_enabled"
+local OPT_ENABLED = OPT_TAB .. ":" .. OPT_ENABLED_ID
+
+-- Срок: 2 игровых дня до готовности, в игровых секундах
+local TIME_LIMIT = 2 * 24 * 60 * 60
+
+-- Пауза после любого исхода (сдача, провал, отмена) до нового предложения: 1 игровые сутки
+local COOLDOWN = 24 * 60 * 60
+
+-- Иконка задания в ПДА и в новостях квеста (configs\ui\textures_descr\ui_actor_newsmanager_icons.xml)
+local TASK_ICON = "ui_inGame2_Sdelka"
+
+-- Сколько позиций (разных секций) бывает в заказе: столько целей-слотов у задания
+local ORDER_SLOTS = 2
+
+-- Категории заказа - только расходники. id - для логов; pay - во сколько раз деньги заказа больше базовой цены
+-- (cost) товара: множитель, по которому торговец группировки продаёт его игроку (configs\misc\trade\profiles:
+-- sell_medical, sell_food, sell_ammo - 1.5, sell_misc для ремнаборов - 2.5); sum_min, sum_max - диапазон базовой цены
+-- заказа. items - что может заказать НПС: секция и max - сколько штук одной позиции самое большее (дешёвого - больше).
+-- В списках только то, что торговцы группировок продают (supplies в configs\misc\trade\trade_*.ltx и множители в
+-- profiles): игрок должен суметь купить заказ. Цены (cost) в комментариях - для ориентира, модуль читает их из игры.
+local CATEGORIES = {
+  {id = "medical", pay = 1.5, sum_min = 3000, sum_max = 9000, items = {
+    {section = "medkit", max = 6},           -- Аптечка, 1375
+    {section = "medkit_army", max = 4},      -- Армейская аптечка, 1925
+    {section = "medkit_scientic", max = 3},  -- Научная аптечка, 2420
+    {section = "antirad", max = 12},         -- Антирад, 275
+  }},
+  {id = "food", pay = 1.5, sum_min = 2000, sum_max = 5000, items = {
+    {section = "bread", max = 15},           -- Хлеб, 165
+    {section = "kolbasa", max = 15},         -- Колбаса, 220
+    {section = "conserva", max = 15},        -- Консервы, 275
+    {section = "energy_drink", max = 15},    -- Энергетик, 165 (2 глотка - нужен нетронутый)
+  }},
+  {id = "ammo", pay = 1.5, sum_min = 3000, sum_max = 10000, items = {
+    {section = "ammo_9x18_fmj", max = 10},       -- 660 за пачку
+    {section = "ammo_9x19_fmj", max = 10},       -- 935
+    {section = "ammo_5.45x39_fmj", max = 10},    -- 935
+    {section = "ammo_5.45x39_ap", max = 10},     -- 1650
+    {section = "ammo_5.56x45_ss190", max = 10},  -- 1210
+    {section = "ammo_7.62x39_fmj", max = 10},    -- 990
+    {section = "ammo_7.62x54_7h1", max = 10},    -- 1100
+    {section = "ammo_9x39_pab9", max = 10},      -- 1980
+    {section = "ammo_12x76_zhekan", max = 15},   -- 275
+  }},
+  {id = "repair", pay = 2.5, sum_min = 2500, sum_max = 8000, items = {
+    {section = "itm_gunsmith_toolkit", max = 3}, -- Набор для ремонта оружия, 2620 (3 ремонта - нужен полный)
+    {section = "itm_outfit_toolkit", max = 3},   -- Набор для ремонта брони, 2620
+  }},
+}
+
+-- Награда - в одном месте. artefacts - сколько разных обычных артефактов (список и что значит «обычный» -
+-- gwd_quests_rewards.script); их ранг - младший (RANK_JUNIOR, af_rank = 1), если базовая цена заказа меньше
+-- middle_from, иначе средний (RANK_MIDDLE). Деньги - pay категории (см. CATEGORIES). Поле reward задания строится из
+-- этих чисел и данных выдачи; в тексты награда попадает строкой addons.tasks.reward_text (одна подстановка %s).
+local REWARD = {artefacts = 2, middle_from = 6000}
+
+-- Кто выдаёт (и, кроме выдавшего, отвечает на «Я выполнил задание», кому нести): медики, механики и техники (одна
+-- роль базы "mechanic"), проводники - группировки игрока ("actor" - в момент проверки)
+local GIVER_ROLES = {"medic", "mechanic", "explorer"}
+
+-- Веса категорий заказа по роли заказчика (роль - utils.npc_faction_role выдавшего): категория выбирается случайно с
+-- этими весами, нет роли или категории в таблице - вес 1. Медик почти не заказывает медикаменты, механик (техник) -
+-- ремнаборы: своё у них и так есть. «Почти» - малый ненулевой вес: изредка такой заказ всё же бывает. Проводник ходит
+-- по Зоне: ему нужнее еда и патроны, ремнабор - реже. Имена категорий - id из CATEGORIES
+local ROLE_WEIGHTS = {
+  medic = {medical = 0.1},
+  mechanic = {repair = 0.1},
+  explorer = {food = 1.5, ammo = 1.5, medical = 1, repair = 0.5}
+}
+
+----------------------------------------------------------------------------------------------------------------------
+-- Помощники
+----------------------------------------------------------------------------------------------------------------------
+local function log(fmt, ...)
+  utils.debug("[addon:" .. ADDON_ID .. "] contract: " .. fmt, ...)
+end
+
+local function category_by_id(id)
+  for i = 1, #CATEGORIES do
+    if CATEGORIES[i].id == id then
+      return CATEGORIES[i]
+    end
+  end
+  return nil
+end
+
+-- Имя заказчика для текстов: запомнено при выдаче (task.data.giver_name); нет (выдано кодом) - «заказчик»
+local function giver_name(task)
+  local name = task.data.giver_name
+  return (name and name ~= "") and name or game.translate_string("st_gwd_quests_contract_giver")
+end
+
+local reward_text = gwd_quests_common.reward_text
+
+----------------------------------------------------------------------------------------------------------------------
+-- Заказ: что и сколько
+----------------------------------------------------------------------------------------------------------------------
+-- Секция годится в заказ: есть в игре (другой аддон мог её удалить), у неё есть имя (inv_name - иначе в тексте пусто)
+-- и цена (cost > 0 - от неё считаются заказ и оплата), и она не квестовая: quest_item и gw_task_item (базовая секция
+-- предметов заданий) не продаются и не принадлежат игроку - заказывать их нельзя. Возвращает цену или nil.
+local function section_cost(section)
+  local ini = system_ini()
+  if not ini:section_exist(section) or ini:r_string_ex(section, "inv_name") == nil then
+    return nil
+  end
+  if ini:r_bool_ex(section, "quest_item", false) or ini:r_bool_ex(section, "gw_task_item", false) then
+    return nil
+  end
+  local cost = ini:r_float_ex(section, "cost", 0)
+  return cost > 0 and cost or nil
+end
+
+-- Позиции категории, которые можно заказать сейчас: массив {section, cost, max}
+local function category_pool(cat)
+  local out = {}
+  for _, it in ipairs(cat.items) do
+    local cost = section_cost(it.section)
+    if cost then
+      out[#out + 1] = {section = it.section, cost = cost, max = it.max}
+    end
+  end
+  return out
+end
+
+-- Категории, из которых можно собрать заказ (хотя бы одна позиция есть в игре)
+local function open_categories()
+  local out = {}
+  for _, cat in ipairs(CATEGORIES) do
+    if #category_pool(cat) > 0 then
+      out[#out + 1] = cat
+    end
+  end
+  return out
+end
+
+-- Сумма заказа по базовым ценам: sum(count x cost)
+local function order_sum(lines)
+  local sum = 0
+  for _, l in ipairs(lines) do
+    sum = sum + l.count * l.cost
+  end
+  return sum
+end
+
+-- Вес категории cat для заказчика роли role (ROLE_WEIGHTS; по умолчанию 1)
+local function category_weight(cat, role)
+  local w = role and ROLE_WEIGHTS[role]
+  return (w and w[cat.id]) or 1
+end
+
+-- Случайная категория из cats с весами роли role
+local function pick_category(cats, role)
+  local total = 0
+  for _, cat in ipairs(cats) do
+    total = total + category_weight(cat, role)
+  end
+  local r = math.random() * total
+  for _, cat in ipairs(cats) do
+    r = r - category_weight(cat, role)
+    if r < 0 then
+      return cat
+    end
+  end
+  return cats[#cats]
+end
+
+-- Новый заказ случайной категории: {cat = id, lines = {{section, count, cost}, ...}, sum = базовая цена}.
+--   1. Категория - случайная из тех, где что-то есть в игре, с весами роли заказчика role (ROLE_WEIGHTS).
+--   2. 1..ORDER_SLOTS разных позиций из её списка (частичная перетасовка Фишера-Йетса, как в gwd_quests_rewards).
+--   3. Целевая сумма - случайная в sum_min..sum_max, поровну на позиции: count = доля / цена, от 1 до max.
+--   4. Округление могло увести сумму за край диапазона - поправить по одной штуке: больше sum_max - убрать штуку
+--      самой дорогой позиции (пока в ней больше 1), меньше sum_min - добавить штуку самой дешёвой (пока влезает в max
+--      и в sum_max). Не вышло (позиция одна и дешёвая) - заказ остаётся как есть: он посильный, просто меньше.
+-- nil - заказать нечего.
+local function pick_order(role)
+  local cats = open_categories()
+  if #cats == 0 then
+    return nil
+  end
+  local cat = pick_category(cats, role)
+  local pool = category_pool(cat)
+  local n = math.random(1, math.min(ORDER_SLOTS, #pool))
+  local target = math.random(cat.sum_min, cat.sum_max)
+  local lines = {}
+  for i = 1, n do
+    local j = math.random(i, #pool)
+    pool[i], pool[j] = pool[j], pool[i]
+    local p = pool[i]
+    local count = math.floor(target / n / p.cost + 0.5)
+    lines[i] = {section = p.section, cost = p.cost, max = p.max, count = math.max(1, math.min(p.max, count))}
+  end
+  local function fix(over)
+    local best
+    for _, l in ipairs(lines) do
+      if over and l.count > 1 and (not best or l.cost > best.cost) then
+        best = l
+      elseif not over and l.count < l.max and order_sum(lines) + l.cost <= cat.sum_max
+        and (not best or l.cost < best.cost) then
+        best = l
+      end
+    end
+    if best then
+      best.count = best.count + (over and -1 or 1)
+    end
+    return best ~= nil
+  end
+  while order_sum(lines) > cat.sum_max and fix(true) do
+  end
+  while order_sum(lines) < cat.sum_min and fix(false) do
+  end
+  local out = {}
+  for i, l in ipairs(lines) do
+    out[i] = {section = l.section, count = l.count, cost = l.cost}
+  end
+  return {cat = cat.id, lines = out, sum = order_sum(out)}
+end
+
+-- Позиция заказа слота i (или nil - в заказе меньше позиций)
+local function order_line(task, i)
+  local order = task.data.order
+  return order and order[i] or nil
+end
+
+-- Секции заказа: {[секция] = true}
+local function order_sections(task)
+  local out = {}
+  for _, l in ipairs(task.data.order or {}) do
+    out[l.section] = true
+  end
+  return out
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- Покупки у НПС. Модуль помнит, у кого игрок купил предмет в этой сессии игры: purchases[id предмета] = {npc = id
+-- продавца, section}. Подписка своя (on_game_start), а не events задания: покупку ДО «Берусь» (увидел заказ в
+-- предложении, купил то же у заказчика, взял задание) задание ещё не видит. on_give переносит купленное у выдавшего в
+-- task.data.bought (данные выдачи - в сейве), дальше покупки у заказчика пишутся туда же сразу. В сейв purchases не
+-- идёт: после загрузки сейва покупки до «Берусь» не помнятся (купленное во время задания - помнится, оно в данных).
+----------------------------------------------------------------------------------------------------------------------
+local purchases = {}
+
+-- Отметить предметы, купленные у заказчика, в данных выдачи: только секции заказа. Возвращает, сколько отмечено
+local function mark_bought(task, ids)
+  local wanted = order_sections(task)
+  local n = 0
+  for _, id in ipairs(ids) do
+    local p = purchases[id]
+    if p and wanted[p.section] then
+      task.data.bought = task.data.bought or {}
+      task.data.bought[tostring(id)] = p.section
+      n = n + 1
+    end
+  end
+  return n
+end
+
+-- Сделка окна торговли (событие движка, план addon_quests): partner - продавец, bought_ids - id купленных предметов
+-- (они уже у игрока). Задание идёт и продавец - заказчик: купленное из заказа отмечается сразу, с новостью
+local function on_trade_deal(partner, got, paid, sold_ids, bought_ids)
+  if not partner or type(bought_ids) ~= "table" or #bought_ids == 0 then
+    return
+  end
+  local npc_id = partner:id()
+  for _, id in ipairs(bought_ids) do
+    local obj = level.object_by_id(id)
+    if obj then
+      purchases[id] = {npc = npc_id, section = obj:section()}
+    end
+  end
+  local task = addons.tasks.get(TASK_ID)
+  local status = task and task:status()
+  if (status == "active" or status == "ready") and task:giver_id() == npc_id then
+    local n = mark_bought(task, bought_ids)
+    if n > 0 then
+      log("%d item(s) of the order bought from the client %s: not counted", n, partner:name())
+      task:news("st_gwd_quests_contract_news_bought")
+      task:refresh()
+    end
+  end
+end
+
+-- Предмет целый: пачка патронов полная, многоразовый предмет не начат. Одноразовые (аптечка, хлеб) - всегда целые.
+-- ammo_get_count / ammo_box_size и get_remaining_uses / get_max_uses - методы game_object движка (для не-патронов
+-- и не-еды они возвращают 0, поэтому сначала проверка класса).
+local function intact(item)
+  if IsAmmo(item) then
+    return item:ammo_get_count() >= item:ammo_box_size()
+  end
+  local max = item:get_max_uses()
+  return max <= 1 or item:get_remaining_uses() >= max
+end
+
+-- Засчитывается: целый и куплен не у заказчика (task.data.bought[id строкой] = секция; секция сверяется: id мог перейти
+-- другому предмету). Это accept целей-слотов: база зовёт его как fn(item, task, objective) для каждого предмета секции
+-- позиции. Квестовых среди предметов нет: секции заказа не квестовые (section_cost).
+local function accepted(item, task)
+  local bought = task.data.bought
+  if bought and bought[tostring(item:id())] == item:section() then
+    return false
+  end
+  return intact(item)
+end
+
+-- Заказ одной строкой: «Аптечка x4 и Антирад x6». addons.tasks.reward_text умеет список предметов {[секция] = n}:
+-- имена из inv_name, «x4» - строка базы st_gw_task_reward_count, последнее «и» - st_gw_task_list_and. Награды здесь
+-- нет - функция просто строит тот же текст «что и сколько» для таблицы items, переданной первым аргументом.
+-- {dot = false}: строки ставят свою точку после %s.
+local function order_text(task)
+  local items = {}
+  for _, l in ipairs(task.data.order or {}) do
+    items[l.section] = l.count
+  end
+  return addons.tasks.reward_text({items = items}, task, {dot = false})
+end
+
+-- Артефакты награды (массив секций): при первом вызове gwd_quests_rewards выбирает REWARD.artefacts разных обычных
+-- артефактов ранга task.data.rank и кладёт их в task.data.reward_artefacts, потом возвращает их же. Зовут её prepare
+-- (черновик до предложения - заказчик назовёт артефакты), on_give (выдача кодом), reward.items при сдаче и
+-- addons.tasks.reward_text (база зовёт функции поля reward так же, как при сдаче).
+local function reward_artefacts(task)
+  local rank = task.data.rank or gwd_quests_rewards.RANK_JUNIOR
+  return gwd_quests_rewards.task_artefacts(task, REWARD.artefacts, {rank = rank})
+end
+
+-- Записать заказ в данные задания: order - позиции {section, count, cost}, cat - категория, sum - базовая цена,
+-- money - деньги при сдаче (sum x pay категории), rank - ранг артефактов награды. Старые артефакты черновика
+-- сбрасываются: новый заказ - новая награда.
+local function set_order(data, order)
+  local cat = category_by_id(order.cat)
+  data.order = order.lines
+  data.cat = order.cat
+  data.sum = order.sum
+  data.money = math.floor(order.sum * (cat and cat.pay or 1) + 0.5)
+  data.rank = order.sum < REWARD.middle_from and gwd_quests_rewards.RANK_JUNIOR or gwd_quests_rewards.RANK_MIDDLE
+  data.reward_artefacts = nil
+end
+
+-- Черновик (task.data до выдачи - offer_text / on_accept готовят его, при выдаче он становится данными задания):
+-- заказ и артефакты награды, имя и роль заказчика (npc - тот, кто предлагает; nil - выдача кодом). Заказ - один на
+-- черновик этого НПС: предложение показывают не один раз, текст не должен прыгать; другой НПС (data.draft_npc) - заказ
+-- заново, с весами его роли. false - заказать нечего (ни одной секции списков в игре)
+local function prepare(task, npc)
+  local data = task.data
+  if npc and data.draft_npc ~= npc:id() then
+    data.order = nil
+    data.draft_npc = npc:id()
+    data.giver_name = npc:character_name()
+    data.giver_role = utils.npc_faction_role(npc)
+  end
+  if not data.order then
+    local order = pick_order(data.giver_role)
+    if not order then
+      return false
+    end
+    set_order(data, order)
+  end
+  data.faction = utils.actor_base_faction()
+  reward_artefacts(task) -- артефакты награды: выбираются один раз на черновик, как заказ
+  return true
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- Цели-слоты. Число позиций заказа известно только после его выбора, а цели задания - с регистрации (функции не
+-- пишутся в сейв), поэтому целей ORDER_SLOTS, а слот без позиции - optional (этап его не ждёт) и hidden (не пишется в
+-- описание). См. «Цели-слоты» в wiki\doc\addons\howto\quests.md.
+----------------------------------------------------------------------------------------------------------------------
+-- Текст цели: «Аптечка: 2/4» - имя и сколько засчитанных есть из нужного: task:progress - счёт базы, а он с
+-- accept = accepted и есть число засчитанных. show_count = false: база не дописывает своё «n/N» (у выполненной цели её
+-- строка - без чисел, а здесь «Аптечка: 4/4» видно и после выполнения). Прогресс сменился - база сама перечитывает
+-- текст в ту же проверку.
+local function slot_objective(i)
+  local id = "item" .. i
+  local function unused(task)
+    return order_line(task, i) == nil
+  end
+  return {
+    id = id,
+    show_count = false,
+    text = function(task)
+      local l = order_line(task, i)
+      if not l then
+        return ""
+      end
+      local have = math.min((task:progress(id)), l.count)
+      return task:text("st_gwd_quests_contract_obj", addons.tasks.item_name(l.section), have, l.count)
+    end,
+    -- fetch: база сама считает предметы у игрока и делает цель живой (продал - откат).
+    --   section - секция позиции; слот без позиции (функция дала nil) не считает ничего;
+    --   accept  - какие из предметов секции засчитываются (accepted). Тот же фильтр - при сдаче: take = "turn_in"
+    --             (по умолчанию) отдаёт заказчику ровно count засчитанных, остальные остаются у игрока.
+    fetch = {
+      section = function(task)
+        local l = order_line(task, i)
+        return l and l.section or nil
+      end,
+      accept = accepted
+    },
+    count = function(task)
+      local l = order_line(task, i)
+      return l and l.count or 1
+    end,
+    optional = unused,
+    hidden = unused
+  }
+end
+
+local OBJECTIVES = {}
+for i = 1, ORDER_SLOTS do
+  OBJECTIVES[i] = slot_objective(i)
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- Правила НПС. Предлагает медик, механик (техник) или проводник группировки игрока: не сюжетный, живой, не раненый, не
+-- враг игроку лично (gwd_quests_common.npc_eligible - как у «Починить оружие»: сюжетные персонажи квестов-примеров не
+-- дают), и только если заказ собрать из чего. Сдают и отменяют - только у выдавшего; остальные выдающие на «Я выполнил»
+-- говорят, кому нести.
+----------------------------------------------------------------------------------------------------------------------
+local STAFF = {role = GIVER_ROLES, faction = "actor"}
+local GIVERS = {role = GIVER_ROLES, faction = "actor", check = function(npc, task)
+  return gwd_quests_common.npc_eligible(npc) and #open_categories() > 0
+end}
+
+----------------------------------------------------------------------------------------------------------------------
+-- Описание задания (wiki\doc\addons\lua_api.md, «Задания (квесты)»). Функции def база зовёт защищённо: ошибка в них -
+-- строка [addon:gwd_quests] в логе и безопасное значение.
+----------------------------------------------------------------------------------------------------------------------
+local TASK_DEF = {
+  -- Заголовок: до выдачи (новости до выдачи) - название квеста, после - с именем заказчика
+  title = function(task)
+    if task.data.order then
+      return task:text("st_gwd_quests_contract_title", giver_name(task))
+    end
+    return "st_gwd_quests_contract_name"
+  end,
+  icon = TASK_ICON,
+
+  givers = GIVERS,
+  -- сдать и отменить - только тому, кто выдал; метка «вернитесь» (готово к сдаче) - на нём же (return_target не
+  -- задан: "nearest" - выдавший, если он принимает сдачу; офлайн - по его отряду)
+  turn_in = "giver",
+  cancel = "giver",
+  -- другие медики, техники и проводники группировки на «Я выполнил задание» объясняют, кому нести
+  turn_in_refuse = STAFF,
+  turn_in_refuse_text = function(task, npc)
+    return task:text("st_gwd_quests_contract_turn_in_refuse", giver_name(task))
+  end,
+
+  -- главная метка задания, пока заказ собирается: заказчик (цели fetch своих меток не имеют)
+  target = "giver",
+
+  -- Предлагать, только если опция включена (кто предлагает - givers)
+  available = function(task)
+    return addons.options.get(OPT_ENABLED) and true or false
+  end,
+
+  -- Реплика заказчика: заказ и артефакты выбираем уже здесь, чтобы назвать их. Срок и награда стоят перед точкой
+  -- строки - поэтому format_time и reward_text без своей точки ({dot = false})
+  offer_text = function(task, npc)
+    if not prepare(task, npc) then
+      return nil -- заказать нечего (givers уже проверил) - база возьмёт текст по умолчанию
+    end
+    return task:text("st_gwd_quests_contract_job", order_text(task), addons.tasks.format_time(TIME_LIMIT, {dot = false}),
+      reward_text(task))
+  end,
+
+  -- «Берусь»: черновик (тот самый, что назван в предложении) - имя заказчика берётся у того, кто выдаёт
+  on_accept = function(task, npc)
+    if prepare(task, npc) then
+      return true
+    end
+    return false, "st_gwd_quests_contract_refused"
+  end,
+
+  -- Выдано (из диалога или кодом). Кодом без черновика - заказ здесь. Купленное у выдавшего до «Берусь» (в этой
+  -- сессии) - в данные выдачи: не засчитывается
+  on_give = function(task)
+    local data = task.data
+    if data.order == nil then
+      prepare(task, nil)
+    end
+    reward_artefacts(task) -- выдача кодом с готовыми данными (без prepare): артефакты награды выбираем здесь
+    local giver = task:giver_id()
+    local ids = {}
+    for id, p in pairs(purchases) do
+      if p.npc == giver then
+        ids[#ids + 1] = id
+      end
+    end
+    local bought = mark_bought(task, ids)
+    local parts = {}
+    for _, l in ipairs(data.order or {}) do
+      parts[#parts + 1] = l.section .. " x" .. l.count
+    end
+    log("given: %s [%s], sum %s, money %s, rank %s, giver %s (%s), bought from him before %d",
+      tostring(data.cat), table.concat(parts, ", "), tostring(data.sum), tostring(data.money), tostring(data.rank),
+      tostring(giver), tostring(data.giver_name), bought)
+  end,
+
+  -- Загружен сейв с активным заданием. Взятое в версии «Торговый контракт» (категория и сумма продаж, заказа нет)
+  -- получает заказ сейчас - срок прежний, артефакты награды выбираются заново (у контракта был один). Не нашлось ни
+  -- одной секции заказа - fail даст no_order
+  on_load = function(task)
+    local data = task.data
+    if data.order == nil then
+      local order = pick_order(data.giver_role)
+      if order then
+        set_order(data, order)
+        reward_artefacts(task)
+        log("load: the task of an old version got an order: %s, sum %s", tostring(data.cat), tostring(data.sum))
+      end
+    end
+  end,
+
+  descr = function(task)
+    return task:text("st_gwd_quests_contract_descr", giver_name(task), order_text(task),
+      addons.tasks.format_time(task:time_left() or TIME_LIMIT, {dot = false}))
+  end,
+
+  -- Цели: по одной на позицию заказа (см. «Цели-слоты» выше)
+  objectives = OBJECTIVES,
+
+  -- Готово к сдаче: всё собрано, нести заказчику
+  ready_descr = function(task)
+    return task:text("st_gwd_quests_contract_ready", giver_name(task), reward_text(task))
+  end,
+
+  -- Реплики диалогов: сдача, отмена
+  complete_text = "st_gwd_quests_contract_complete",
+  abandon_reason = "st_gwd_quests_contract_abandon_reason",
+  abandon_reply = "st_gwd_quests_contract_abandon_reply",
+
+  -- Срок: 2 игровых дня до готовности
+  time_limit = TIME_LIMIT,
+  -- Заказчик погиб или пропал - сдать некому (провал, и после «готово»); игрок сменил группировку - заказ чужой
+  fail_if = {giver_dead = "fail", faction_changed = true},
+
+  -- Свои условия провала: выдано кодом без выдавшего (сдать некому) или без заказа
+  fail = function(task)
+    if not task:giver_id() then
+      return "no_target"
+    end
+    if not task.data.order then
+      return "no_order"
+    end
+    return false
+  end,
+  on_fail = function(task, reason)
+    log("failed: %s", tostring(reason))
+    if reason == "no_target" then
+      task:news("st_gwd_quests_contract_news_no_target")
+    elseif reason == "no_order" then
+      task:news("st_gwd_quests_contract_news_no_order")
+    elseif reason == "giver_dead" then
+      task:news(task:text("st_gwd_quests_contract_news_giver_dead", giver_name(task)))
+    end
+  end,
+
+  -- Награда: деньги за товар (посчитаны при выборе заказа) и артефакты, выбранные до выдачи (те, что названы в
+  -- предложении; items - функция, база зовёт её при сдаче). Новости о деньгах и предметах база пошлёт сама
+  reward = {
+    money = function(task, npc)
+      return task.data.money or 0
+    end,
+    items = reward_artefacts
+  },
+  on_reward = function(task, given, npc)
+    local items = {}
+    for section, n in pairs(given.items or {}) do
+      items[#items + 1] = section .. " x" .. n
+    end
+    log("reward: money %s, items: %s", tostring(given.money), #items > 0 and table.concat(items, ", ") or "none")
+  end,
+
+  -- Повторяемое; после провала и отмены - тоже; новое предложение - через COOLDOWN после любого исхода
+  repeatable = true,
+  retry = true,
+  cooldown = COOLDOWN
+}
+
+----------------------------------------------------------------------------------------------------------------------
+-- Регистрация и старт
+----------------------------------------------------------------------------------------------------------------------
+-- ctx - тот же, что получил on_load точки входа. Задание регистрируется в on_load (а не в on_game_start): при загрузке
+-- сейва задание ПДА создаётся раньше on_game_start, и регистрация к этому моменту уже должна быть.
+function register(ctx)
+  log("register: version %s", ctx.version)
+
+  -- Опция: подпись - строка ui_mm_<id опции>, подсказка - ui_mm_<id опции>_hint (st_gwd_quests_contract.xml)
+  addons.options.register(OPT_TAB, {id = OPT_ENABLED_ID, typ = "check", default = true})
+
+  -- Старая игра без API заданий: квест не регистрируем, в логе - почему
+  if not addons.register_task then
+    utils.warn("[addon:%s] contract: addons.register_task is missing: update the game", ADDON_ID)
+    return
+  end
+  addons.register_task(TASK_ID, TASK_DEF)
+end
+
+-- on_game_start модулей аддона движок вызывает сам при старте или загрузке партии: подписка на сделки окна торговли
+-- (покупки у заказчика, см. «Покупки у НПС»); addon_reload снимает её сама. Новая партия - покупки забыты
+function on_game_start()
+  purchases = {}
+  RegisterScriptCallback("actor_on_trade_deal", on_trade_deal)
+end

@@ -1,0 +1,865 @@
+-- gwd_quests_supply - квест «Снабжение» аддона gwd_quests (пример квестов в аддонах GlobalWar).
+--
+-- План: plans\addon_quests\plan.md, разделы 3а, 3б (квестовые предметы, цели reach / fetch, объекты выдачи, cooldown),
+-- 9.2 (решение разработчика, п. 5), 10 (идея 4). Справочник API: wiki\doc\addons\howto\quests.md (разделы «Как выдать
+-- квестовый предмет?», «Какие цели база проверяет сама», «Наброски идей: Снабжение»), «Задания (квесты)» в
+-- wiki\doc\addons\lua_api.md.
+--
+-- Образец в базе - задание учёных у Сахарова «Снаряжение для учёных» (yan_stalker_sakharov_task_4, configs\misc\tasks\
+-- tasks_by_level\tm_yantar.ltx; xr_effects.setup_delivery_items_fetch_task, dialogs - передача ящика в диалоге с отрядом,
+-- task_status_functor.actor_delivery_items_smart): отнести ящик supplies_container_weapons одному отряду своей группировки
+-- на смарте соседней локации, в конце - прибавка силы отряду (sim_offline_control.add_power_bonus(id, 4)). Ящики базы -
+-- секции со story_id: в игре может быть только по одному экземпляру, поэтому квест аддона выдаёт свой квестовый предмет
+-- (секция gwd_quests_supply_box от [gw_task_item], configs\mod_system_gwd_quests_supply.ltx) - сколько угодно штук.
+--
+-- Что видит игрок:
+--   1. Любой торговец группировки игрока в штатном диалоге «Есть работа?» предлагает «Снабжение»: гарнизонам на двух-трёх
+--      ближайших базах (смартах) группировки нужны припасы. НПС называет базы, срок и награду.
+--   2. «Берусь» - игрок получает по ящику с припасами на каждый отряд-получатель (квестовый предмет: его нельзя выбросить,
+--      продать, положить в ящик или использовать). На каждом отряде-получателе - зелёная метка с подсказкой, главная
+--      метка задания (стрелка) - на ближайшем из ещё не снабжённых.
+--   3. Доставка: подойти к командиру отряда-получателя не дальше DELIVERY_RADIUS метров и постоять рядом DELIVERY_STAY
+--      игровых секунд (около трёх секунд реального времени) с ящиком в инвентаре - ящик забирается сам, цель отмечена,
+--      отряд получает прибавку силы (как за ящик Сахарова). Заголовок «Снабжение: 1 из 3», под описанием - строка на
+--      каждый гарнизон.
+--   4. Отряд-получатель погиб (или пропал из игры) до доставки - его цель снимается, ящик для него списывается (забирается
+--      из инвентаря), задание идёт дальше с меньшим числом получателей. Погибли все, не получив ничего, - провал.
+--   5. Все живые получатели снабжены - задание «готово к сдаче»: сдать ЛЮБОМУ торговцу группировки (метка - на ближайшем).
+--      Награда (таблица REWARD): деньги - доля от REWARD.money по числу доставленных ящиков; артефакт среднего ранга -
+--      только если никто из получателей не погиб (его НПС называет в предложении).
+--   6. Провал: вышел срок (два игровых дня, пока задание не готово), игрок сменил группировку, погибли все получатели.
+--      Отмена - у любого торговца группировки. При провале и отмене оставшиеся ящики снимаются сами.
+--   7. Повтор - через игровые сутки после любого исхода (cooldown).
+--
+-- Как устроено. Весь квест - таблица def для addons.register_task. Секции в task_manager.ltx нет: выдачу, цели, метки,
+-- срок, сдачу, награду и сейв ведёт база (gamedata\scripts\gw_tasks.script). Своё у модуля:
+--   - выбор получателей (pick_recipients) - он фиксируется в task.data (база сохраняет его сама);
+--   - цели доставки: MAX_RECIPIENTS целей-слотов. Слот i - цель с двумя видами, которые база проверяет сама: reach (игрок
+--     у командира отряда i, со stay) и fetch (ящик в инвентаре; take = "done" - забрать при выполнении). Сколько слотов
+--     нужно, известно только после выбора получателей, поэтому флаги слота - функции (база спрашивает их на каждой
+--     проверке): hidden - у слота нет получателя (строки цели под описанием нет), optional - получателя нет или он
+--     погиб (слот не держит этап). Слот живого получателя обязателен: этап кончается, когда все они снабжены; done
+--     этапа добавляет «снабжён хотя бы один» (все погибли - это провал, его ловит fail);
+--   - кто из получателей погиб (check_recipients) - по событию шины squad_on_npc_death и опросом.
+--
+-- Почему у fetch нет to (передать ящик командиру). Предмет [gw_task_item] НПС не передаётся вовсе: база
+-- (utils.take_actor_items - через неё работают fetch.to, сдача take = "turn_in" и task:take_items) такие предметы всегда
+-- удаляет (alife_release), чтобы квестовый ящик, который нельзя выбросить, продать и использовать, не попал игроку обратно
+-- с трупа командира. С to или без - ящик удаляется; «вклад» в отряд - прибавка силы.
+--
+-- Почему получатели «закреплены» на своих смартах (task:send_squad(id, смарт, {restore = true})). Гарнизон локации, с
+-- которой ушёл игрок, упаковывается в мета-гарнизон смарта (sim_garrison_pack.pack_level: отряд-объект удаляется, при
+-- возвращении игрока создаётся новый с другим id) - отнёс один ящик, сходил на соседнюю локацию, вернулся - остальные
+-- получатели «погибли». Отряд со scripted_target не упаковывается и не уходит в атаку: send_squad ставит его как
+-- цель-смарт, где отряд и стоит. restore = true: при отпуске база не оставляет отряд без цели (симуляция увела бы его с
+-- базы), а даёт ему обычную цель симуляции - смарт, где он стоял до закрепления (как назначает гарнизон сама игра).
+-- Снабжённый отряд отпускается сразу (send_squad(id, nil)), остальных база отпускает так же по концу выдачи сама.
+-- scripted_target в сейв отряда не пишется (sim_squad_scripted:STATE_Write), но база помнит смарт закрепления в записи
+-- задания и после загрузки ставит закрепление снова сама (первый апдейт актора) - своего кода для этого не нужно.
+-- С плагином gw_eoc закрепление держит метка удержания __gw_keep_target: send_squad ставит цель через
+-- utils.send_squad_to_smart, а она - метку; sim_squad.squad_tick_state сообщает такой отряд плагину как охотника, и
+-- squad_control не стирает его scripted_target. Метка в сейв не пишется - база ставит её заново вместе с закреплением.
+-- Упаковку гарнизона квест всё равно переживает сам (страховка, если закрепления на отряде нет - например, его снял
+-- другой код): слот упакованного получателя ждёт гарнизон своей базы и после распаковки берёт его отряд (раздел 3,
+-- «Упакованный получатель»).
+--
+-- Почему получатели - гарнизоны текущей локации (иначе соседней), и только «живые» отряды. Гарнизоны других локаций
+-- обычно упакованы (отрядов-объектов нет) - на соседней локации берутся только отряды, которые встали на смарт после
+-- ухода игрока. Не берутся: отряды-сервисы и лидеры (utils.squad_role: торговец, механик, лидер...), напарники игрока,
+-- отряды с чужим scripted_target (охотники, отряды режимов и других заданий), отряды в пути (current_action ~= 1 -
+-- отряд не стоит на своём смарте), смарты не своей группировки и база, у которой игрок стоит сейчас (не дальше
+-- NEAR_ACTOR_DIST: отнести ящик соседу торговца - не задание). С одного смарта - один отряд.
+--
+-- Крайние случаи:
+--   - получателей меньше MIN_RECIPIENTS и на текущей, и на соседних локациях - задание не предлагается;
+--   - между предложением и «Берусь» получатель погиб или ушёл - выбор делается заново (on_accept);
+--   - ящик не выдался (секции нет: DLTX-патч аддона не применился) - выдача отменяется (task:cancel), НПС говорит
+--     refuse_text, строка в логе;
+--   - id получателя после его гибели достался другому отряду - сверяется имя объекта (в нём id и секция);
+--   - гарнизон получателя упакован (игрок ушёл с локации) - слот ждёт, метка на базе; после распаковки получатель -
+--     отряд гарнизона этой базы (новый id); гарнизона нет или база не наша - «погиб»;
+--   - сейв/лоад - всё в task.data и в записи задания базы (ящики, этап, время «stay», закрепление отрядов);
+--   - нет плагина gw_eoc - владелец смарта неизвестен: смарт не отбрасывается (отряд-то наш), прибавка силы не выдаётся
+--     (add_power_bonus вернёт nil, строка в логе базы).
+--
+-- Что показывает (по порядку в файле):
+--   1. квестовый предмет аддона (DLTX-секция от gw_task_item) и task:give_quest_item - снятие по концу делает база;
+--   2. цели-слоты с видами reach (stay) + fetch (take = "done") и функциями в target / text / hint;
+--   3. optional / hidden целей - функции (переменное число получателей) и done этапа; target этапа - главная метка на
+--      ближайшем;
+--   4. объекты выдачи: task:send_squad (закрепить отряд на смарте с restore и отпустить), task:take_items (списать ящик);
+--   5. повтор с перерывом после любого исхода (repeatable + cooldown), fail_if.faction_changed с fail_when = "active",
+--      своё условие провала (fail), награду функциями (доля денег, артефакт по условию) из модуля gwd_quests_rewards,
+--      имена для текста - addons.tasks.names_text / join_text.
+--
+-- Логи - utils.debug (видны при запуске с -logs или -dbgdev), строки начинаются с [addon:gwd_quests] supply:.
+-- Весь текст для игрока - id строк из gamedata\configs\text\<язык>\st_gwd_quests_supply.xml.
+
+----------------------------------------------------------------------------------------------------------------------
+-- Имена и числа. Всё, что видно другим скриптам и сейву, начинается с id аддона: так имена не совпадут с именами базы
+-- и других аддонов.
+----------------------------------------------------------------------------------------------------------------------
+local ADDON_ID = "gwd_quests"
+
+-- Имя задания: id задания ПДА и ключ его записи в сейве (m_data.gw_tasks)
+local TASK_ID = "gwd_quests_supply"
+
+-- Секция квестового предмета «Ящик с припасами» (configs\mod_system_gwd_quests_supply.ltx: [gwd_quests_supply_box]
+-- от базовой [gw_task_item] - не выбросить, не продать, не использовать)
+local BOX_SECTION = "gwd_quests_supply_box"
+
+-- Опция «предлагать квест» на вкладке gwd_quests (вкладку регистрирует gwd_quests_main). Ключ для addons.options.get -
+-- "<вкладка>:<опция>"
+local OPT_TAB = "gwd_quests"
+local OPT_ENABLED_ID = "gwd_quests_supply_enabled"
+local OPT_ENABLED = OPT_TAB .. ":" .. OPT_ENABLED_ID
+
+-- Сколько отрядов-получателей: не больше MAX_RECIPIENTS (по ящику на каждого), не меньше MIN_RECIPIENTS - иначе
+-- задание не предлагается (решение разработчика: 2-3 отряда). Число слотов-целей = MAX_RECIPIENTS.
+local MAX_RECIPIENTS = 3
+local MIN_RECIPIENTS = 2
+
+-- Где искать получателей: локация игрока, иначе соседние на столько переходов (utils.nearest_level, кольцо 1)
+local NEIGHBOUR_DEPTH = 1
+
+-- Доставка: игрок не дальше DELIVERY_RADIUS метров от командира отряда (позиция отряда - по командиру онлайн) и стоит
+-- там DELIVERY_STAY игровых секунд подряд. Время в игре идёт в 10 раз быстрее (alife.ltx time_factor = 10): 30 игровых
+-- секунд - около трёх реальных, этого хватает, чтобы ящик не «отдался» на бегу мимо отряда.
+local DELIVERY_RADIUS = 10
+local DELIVERY_STAY = 30
+
+-- База, у которой стоит игрок (смарт не дальше стольких метров от игрока), - не получатель: см. шапку
+local NEAR_ACTOR_DIST = 150
+
+-- Срок: два игровых дня от выдачи, пока задание не готово к сдаче. Перерыв до нового предложения - игровые сутки после
+-- любого исхода (сдача, провал, отмена). Игровые секунды.
+local TIME_LIMIT = 2 * 24 * 60 * 60
+local COOLDOWN = 24 * 60 * 60
+
+-- Прибавка силы отряду-получателю за доставленный ящик - та же, что у ящика Сахарова (dialogs.script,
+-- sim_offline_control.add_power_bonus(squad.id, 4); прибавку хранит плагин gw_eoc в своём сейве)
+local POWER_BONUS = 4
+
+-- Как часто (мс реального времени) опрашивать получателей: погиб ли. Гибель последнего бойца ловит событие
+-- squad_on_npc_death, опрос страхует: отряд может пропасть без смерти бойцов.
+local UPDATE_PERIOD = 2000
+
+-- Иконка задания в ПДА - та же, что у задания Сахарова «Снаряжение для учёных»
+local TASK_ICON = "ui_inGame2_Odin_vistrel"
+
+-- Метки на отрядах-получателях: зелёная - свои (red_location у квестов аддона - враги)
+local RECIPIENT_SPOT = "green_location"
+
+-- Имена целей-слотов: "deliver_1" ... "deliver_<MAX_RECIPIENTS>"
+local OBJ_PREFIX = "deliver_"
+
+-- Награда при сдаче - вся в одной таблице: деньги (за все ящики; доставлено меньше - доля, округлённая до MONEY_ROUND) и
+-- artefacts обычных артефактов ранга rank (gwd_quests_rewards.script; RANK_MIDDLE = 2 - средний ранг, af_rank секции) -
+-- только если никто из получателей не погиб. Поменять награду - только здесь: текст предложения и выдача берут её отсюда.
+local REWARD = {money = 25000, artefacts = 1, rank = gwd_quests_rewards.RANK_MIDDLE}
+local MONEY_ROUND = 100
+
+-- Правило НПС: любой торговец группировки игрока ("actor" вычисляется в момент проверки). Он же принимает сдачу и отмену
+-- (turn_in / cancel не заданы - "givers").
+local TRADERS = {role = "trader", faction = "actor"}
+
+----------------------------------------------------------------------------------------------------------------------
+-- 1. Помощники
+----------------------------------------------------------------------------------------------------------------------
+local function log(fmt, ...)
+  utils.debug("[addon:" .. ADDON_ID .. "] supply: " .. fmt, ...)
+end
+
+-- Общие помощники аддона (gwd_quests_common): уровень объекта, место игрока, владелец смарта (nil, false - плагин
+-- gw_eoc не ответил)
+local level_of = gwd_quests_common.level_of
+local actor_place = gwd_quests_common.actor_place
+local owner_of = gwd_quests_common.base_owner
+
+-- Название смарта для игрока (то же имя, что на карте ПДА); пусто - смарта нет
+local function smart_title(id)
+  return id and utils.smart_title_by_id(id) or ""
+end
+
+-- Имя командира отряда (серверный объект НПС) или nil: отряд пуст, у объекта нет имени
+local function commander_name(se_squad)
+  local cid = se_squad and se_squad:commander_id()
+  local se_npc = cid and alife_object(cid)
+  local name = se_npc and se_npc.character_name and se_npc:character_name()
+  if name and name ~= "" then
+    return name
+  end
+  return nil
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 2. Выбор отрядов-получателей
+--
+-- task.data.recipients - массив {id, name, smart_id} (не больше MAX_RECIPIENTS): id и имя объекта отряда (в имени - id
+-- и секция: так «id достался другому объекту» не примется за живого получателя) и смарт, на котором отряд стоит.
+-- task.data.state - итог по слотам: ключ - номер слота строкой, значение - "delivered" | "lost" (строковые ключи, а не
+-- разреженный массив: так таблица гарантированно переживает сохранение).
+----------------------------------------------------------------------------------------------------------------------
+
+-- Отряд - гарнизон группировки faction, годный в получатели: см. шапку. Возвращает его смарт или nil.
+local function garrison_smart(squad, faction, actor_pos, actor_level)
+  if not IsSquad(squad) or squad.player_id ~= faction or squad:npc_count() <= 0 then
+    return nil
+  end
+  -- отряды-сервисы и лидеры (торговец, механик, бармен, медик, лидер...) - не гарнизон
+  if utils.squad_role(squad) ~= nil then
+    return nil
+  end
+  if axr_companions.companion_squads[squad.id] then
+    return nil
+  end
+  -- scripted_target: охотники, отряды режимов игры, отряды, которые держат другие задания
+  if squad.scripted_target ~= nil and squad.scripted_target ~= "" then
+    return nil
+  end
+  -- стоит на своём смарте: цель - его смарт и отряд уже на месте (current_action 1 - «стоять», как у упаковки гарнизонов
+  -- sim_garrison_pack)
+  local smart_id = squad.smart_id
+  if not smart_id or squad.current_target_id ~= smart_id or squad.current_action ~= 1 then
+    return nil
+  end
+  local smart = alife_object(smart_id)
+  if not IsSmart(smart) then
+    return nil
+  end
+  local owner, known = owner_of(smart_id)
+  if known and owner ~= faction then
+    return nil
+  end
+  if actor_pos and level_of(smart) == actor_level and
+    smart.position:distance_to_sqr(actor_pos) <= NEAR_ACTOR_DIST * NEAR_ACTOR_DIST then
+    return nil
+  end
+  return smart
+end
+
+-- Годные отряды по уровням за один проход по отрядам симуляции: {[уровень] = {id отряда, ...}}, с одного смарта - один
+-- отряд (с меньшим id: выбор не зависит от порядка pairs).
+-- Почему не utils.smart_garrison(смарт, группировка). Хелпер базы отвечает на вопрос «кто числится за смартом»: отряды из
+-- реестра смарта SIMBOARD.smarts[id].squads (туда попадают и отряды, которые только идут к смарту) плюс упакованные
+-- записи без объектов. Получателю ящика нужно другое - отряд-объект, который стоит на смарте сейчас (current_action 1),
+-- без ролей, напарников и чужого scripted_target, - то есть все фильтры garrison_smart остаются. Обходить смарты
+-- каждой локации колец соседства по одному вместо одного прохода по SIMBOARD.squads - не проще и не быстрее, поэтому
+-- поиск свой.
+local function garrisons_by_level(faction, actor_pos, actor_level)
+  local per_smart = {} -- id смарта -> {id отряда, уровень}
+  local board = SIMBOARD
+  for id, squad in pairs(board and board.squads or {}) do
+    local smart = garrison_smart(squad, faction, actor_pos, actor_level)
+    if smart then
+      local cur = per_smart[smart.id]
+      if not cur or id < cur.id then
+        per_smart[smart.id] = {id = id, level = level_of(smart)}
+      end
+    end
+  end
+  local out = {}
+  for _, c in pairs(per_smart) do
+    out[c.level] = out[c.level] or {}
+    local list = out[c.level]
+    list[#list + 1] = c.id
+  end
+  for _, list in pairs(out) do
+    table.sort(list)
+  end
+  return out
+end
+
+-- Получатели: {recipients = {...}, level = уровень} или nil и причина (в лог). Уровень - локация игрока, если на ней
+-- не меньше MIN_RECIPIENTS годных отрядов, иначе ближайшая соседняя, где их столько есть; из неё - MAX_RECIPIENTS
+-- ближайших к игроку. available зовёт это при каждом открытии списка работ торговца - здесь один проход по отрядам.
+local function pick_recipients()
+  local pos, level_id = actor_place()
+  local faction = utils.actor_base_faction()
+  if not pos or not level_id or not faction then
+    return nil, "no actor"
+  end
+  if not sim_brain.initialized then
+    return nil, "the simulation is not initialized"
+  end
+  local by_level = garrisons_by_level(faction, pos, level_id)
+  local lvl = utils.nearest_level(level_id, function(id)
+    return #(by_level[id] or {}) >= MIN_RECIPIENTS
+  end, NEIGHBOUR_DEPTH)
+  if not lvl then
+    return nil, "fewer than " .. MIN_RECIPIENTS .. " garrisons here and on the neighbour levels"
+  end
+  local recipients = {}
+  for _, id in ipairs(addons.tasks.nearest_n(by_level[lvl], MAX_RECIPIENTS)) do
+    local se_squad = alife_object(id)
+    recipients[#recipients + 1] = {id = id, name = se_squad:name(), smart_id = se_squad.smart_id}
+  end
+  return {recipients = recipients, level = lvl, faction = faction, actor_level = level_id}
+end
+
+-- Получатель жив: объект есть, это тот же отряд (имя), и в нём есть бойцы
+local function recipient_alive(r)
+  local se_squad = r and alife_object(r.id)
+  return IsSquad(se_squad) and se_squad:name() == r.name and se_squad:npc_count() > 0
+end
+
+local function recipients_of(task)
+  return task.data.recipients or {}
+end
+
+local function slot_state(task, i)
+  local state = task.data.state
+  return state and state[tostring(i)] or nil
+end
+
+-- Получатель слота i упакован в мета-гарнизон своей базы (task.data.packed[номер слота строкой] = true; ставит
+-- обработчик squad_on_remove, см. «Упакованный получатель» ниже)
+local function slot_packed(task, i)
+  local packed = task.data.packed
+  return packed ~= nil and packed[tostring(i)] == true
+end
+
+-- Доставлено, погибло, всего получателей
+local function counts(task)
+  local delivered, lost = 0, 0
+  local list = recipients_of(task)
+  for i = 1, #list do
+    local s = slot_state(task, i)
+    if s == "delivered" then
+      delivered = delivered + 1
+    elseif s == "lost" then
+      lost = lost + 1
+    end
+  end
+  return delivered, lost, #list
+end
+
+-- id получателя слота i, пока ему ещё нужен ящик (жив и не снабжён); иначе nil - у цели нет места для reach
+local function open_recipient_id(task, i)
+  local r = recipients_of(task)[i]
+  if r and not slot_state(task, i) and recipient_alive(r) then
+    return r.id
+  end
+  return nil
+end
+
+-- Куда метка слота i: живой получатель, а пока его гарнизон упакован (игрок на другой локации) - его база; nil - метки
+-- нет. Доставка (reach) - только живому отряду: open_recipient_id
+local function open_target(task, i)
+  local id = open_recipient_id(task, i)
+  if id then
+    return id
+  end
+  local r = recipients_of(task)[i]
+  if r and not slot_state(task, i) and slot_packed(task, i) then
+    return r.smart_id
+  end
+  return nil
+end
+
+-- Все, кому ещё нужен ящик: главная метка задания (target этапа) - на ближайшем из них
+local function open_recipients(task)
+  local out = {}
+  for i = 1, #recipients_of(task) do
+    local id = open_target(task, i)
+    if id then
+      out[#out + 1] = id
+    end
+  end
+  return out
+end
+
+-- Черновик ещё годится: выбран не раньше gwd_quests_common.DRAFT_TTL назад (один разговор с торговцем), тот же уровень и группировка
+-- игрока, все получатели живы и по-прежнему гарнизоны. Так текст предложения не меняется, пока игрок читает список
+-- работ, а «Берусь» не выдаёт задание на ушедший отряд. Старый черновик (разговор час назад) выбирается заново: за это
+-- время мог встать гарнизон ближе.
+local function draft_valid(task)
+  local data = task.data
+  local list = data.recipients
+  if type(list) ~= "table" or #list == 0 then
+    return false
+  end
+  if not gwd_quests_common.draft_fresh(data) then
+    return false
+  end
+  local pos, level_id = actor_place()
+  local faction = utils.actor_base_faction()
+  if not pos or data.actor_level ~= level_id or data.faction ~= faction then
+    return false
+  end
+  for _, r in ipairs(list) do
+    if not recipient_alive(r) or not garrison_smart(alife_object(r.id), faction, pos, level_id) then
+      return false
+    end
+  end
+  return true
+end
+
+-- Артефакты награды (массив секций): при первом вызове gwd_quests_rewards выбирает REWARD.artefacts разных обычных
+-- артефактов ранга REWARD.rank и кладёт их в task.data.reward_artefacts, потом возвращает их же
+local function reward_artefacts(task)
+  return gwd_quests_rewards.task_artefacts(task, REWARD.artefacts, {rank = REWARD.rank})
+end
+
+-- Выбор в task.data. До выдачи task.data - черновик следующей выдачи: что положили available / on_accept, то будет в
+-- task.data выданного задания.
+local function prepare(task)
+  if draft_valid(task) then
+    return true
+  end
+  local data = task.data
+  local t, why = pick_recipients()
+  if not t then
+    data.recipients = nil
+    log("not offered: %s", tostring(why))
+    return false
+  end
+  data.recipients = t.recipients
+  data.level = t.level
+  data.faction = t.faction -- группировка игрока при выборе: смена группировки - провал
+  data.actor_level = t.actor_level
+  data.picked_at = time_global()
+  reward_artefacts(task) -- артефакт награды: выбирается один раз на черновик, offer_text его назовёт
+  return true
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 3. Доставка, гибель получателя, закрепление на смарте
+----------------------------------------------------------------------------------------------------------------------
+
+-- Слот i снабжён (on_done цели: база уже забрала ящик - fetch take = "done"): прибавка силы отряду и отпустить его в
+-- симуляцию
+local function on_delivered(task, i)
+  local data = task.data
+  local r = recipients_of(task)[i]
+  data.state = data.state or {}
+  data.state[tostring(i)] = "delivered"
+  if not r then
+    return
+  end
+  -- Прибавка силы - как за ящик Сахарова: сохраняется в сейве плагина gw_eoc; nil - нет плагина (строка в логе базы)
+  local bonus = sim_offline_control.add_power_bonus(r.id, POWER_BONUS)
+  -- Отряд больше не держим: send_squad(id, nil) снимает закрепление. Закреплён он был с restore = true (on_give) -
+  -- база сразу ставит ему обычную цель симуляции, его же смарт (как назначает гарнизон сама игра), иначе симуляция
+  -- увела бы только что снабжённый гарнизон с базы
+  task:send_squad(r.id, nil)
+  local delivered, _, total = counts(task)
+  log("delivered to squad %s at %s: %d of %d, power bonus -> %s", tostring(r.id), tostring(r.smart_id), delivered,
+    total, tostring(bonus))
+  task:news(task:text("st_gwd_quests_supply_news_delivered", smart_title(r.smart_id), delivered, total))
+end
+
+-- Упакованный получатель. Закреплённый send_squad отряд (scripted_target с меткой __gw_keep_target -
+-- utils.send_squad_to_smart: squad_control плагина gw_eoc её не стирает) не упаковывается: sim_garrison_pack пропускает
+-- отряды со scripted_target. Код ниже - страховка на случай, когда закрепления на отряде нет (его снял другой код):
+-- тогда гарнизон, у которого стоит получатель, упаковывается как обычно: игрок ушёл с локации -
+-- sim_garrison_pack.pack_level удаляет отряд-объект (запись мета-гарнизона смарта), вернулся - распаковка
+-- создаёт отряд с другим id. Это не гибель: ящик по-прежнему нужен гарнизону той же базы. Слот помнит упаковку
+-- (squad_on_remove во время упаковки - utils.squad_removed_by_packing) и ждёт: метка - на базе, после распаковки
+-- получателем слота становится отряд гарнизона, который стоит на этой базе (base_garrison). Гарнизона нет (перебит,
+-- ушёл в атаку, база не наша) - слот «погиб», как раньше.
+
+-- Гарнизон базы слота i сейчас: id отряда-объекта группировки получателей, который стоит на смарте получателя (не сервис,
+-- не напарник, без чужого scripted_target, не получатель другого слота), и true; или nil и true - отряда на месте нет,
+-- но гарнизон у базы есть (упакован, подходит); или nil и false - гарнизона нет или база не наша.
+local function base_garrison(task, i, r)
+  local faction = task.data.faction
+  local smart_id = r and r.smart_id
+  if not (faction and smart_id and IsSmart(alife_object(smart_id))) then
+    return nil, false
+  end
+  local owner, known = owner_of(smart_id)
+  if known and owner ~= faction then
+    return nil, false
+  end
+  local others = {}
+  for j, o in ipairs(recipients_of(task)) do
+    if j ~= i then
+      others[o.id] = true
+    end
+  end
+  local garrison = utils.smart_garrison(smart_id, faction)
+  local waiting = false
+  for _, id in ipairs(garrison.squads) do
+    local squad = alife_object(id)
+    if not others[id] and IsSquad(squad) and utils.squad_role(squad) == nil and not axr_companions.companion_squads[id]
+      and (squad.scripted_target == nil or squad.scripted_target == "") then
+      if squad.current_target_id == smart_id and squad.current_action == 1 then
+        return id, true
+      end
+      waiting = true
+    end
+  end
+  for _, entry in ipairs(garrison.packed) do
+    if entry.role == nil then
+      waiting = true
+    end
+  end
+  return nil, waiting
+end
+
+-- Получатель слота i - теперь отряд id (гарнизон той же базы после распаковки): id и имя - в данные выдачи, отряд
+-- закрепляется на смарте, как получатели при выдаче
+local function rebind(task, i, r, id)
+  local se_squad = alife_object(id)
+  log("slot %d: the garrison of %s is back as squad %s (was %s)", i, tostring(r.smart_id), tostring(id), tostring(r.id))
+  r.id, r.name = id, se_squad:name()
+  task.data.packed[tostring(i)] = nil
+  task:send_squad(id, r.smart_id, {restore = true})
+  task:refresh()
+end
+
+-- Получатели, которых больше нет, - «погиб»: цель снимается (target слота - nil, слот становится optional), ящик для
+-- него списывается. Упакованный получатель (см. выше) не погиб: слот ждёт гарнизон своей базы. announce - сообщить
+-- игроку. Закрепление живых после загрузки сейва возвращает база сама.
+local function check_recipients(task, announce)
+  local data = task.data
+  for i, r in ipairs(recipients_of(task)) do
+    local key = tostring(i)
+    if slot_state(task, i) then
+      -- снабжён или погиб: слот закрыт
+    elseif recipient_alive(r) then
+      if slot_packed(task, i) then
+        data.packed[key] = nil -- распакован под прежним id и именем: снова тот же отряд
+      end
+    else
+      local id, waiting
+      if slot_packed(task, i) then
+        id, waiting = base_garrison(task, i, r)
+      end
+      if id then
+        rebind(task, i, r, id)
+      elseif not waiting then
+        if data.packed then
+          data.packed[key] = nil
+        end
+        data.state = data.state or {}
+        data.state[key] = "lost"
+        -- ящик ему уже не отнести: забрать один из инвентаря (удаляется); квестовый счёт задания уменьшится
+        local taken = task:take_items(BOX_SECTION, 1)
+        log("recipient %s at %s is gone: slot %d lost, %d box(es) taken", tostring(r.id), tostring(r.smart_id), i,
+          taken)
+        if announce then
+          task:news(task:text("st_gwd_quests_supply_news_lost", smart_title(r.smart_id)))
+        end
+        task:refresh()
+      end
+    end
+  end
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 4. Тексты и цели-слоты
+----------------------------------------------------------------------------------------------------------------------
+
+-- Смарты получателей для текста предложения: «А», «Б» и «В». Кавычки - из строки st_gwd_quests_supply_place (в eng
+-- они другие), склейка списка - addons.tasks.join_text (последнее «и» - строка базы st_gw_task_list_and)
+local function places_text(task)
+  local names = {}
+  for _, r in ipairs(recipients_of(task)) do
+    names[#names + 1] = task:text("st_gwd_quests_supply_place", smart_title(r.smart_id))
+  end
+  return addons.tasks.join_text(names)
+end
+
+-- Цель-слот i: получатель recipients[i]. Виды reach + fetch база проверяет сама на каждой проверке задания (0.5-1 с):
+-- игрок у командира DELIVERY_STAY секунд подряд И у него есть ящик - цель выполнена, ящик забирается (take = "done",
+-- удаляется, см. шапку), затем on_done. Флаги - функции fn(task, obj), база спрашивает их на каждой проверке:
+--   hidden   - слот пуст (получателей меньше MAX_RECIPIENTS): строки цели под описанием нет;
+--   optional - слот пуст или получатель погиб: этап его не ждёт. Слот живого получателя обязателен, пока не снабжён.
+local function slot_objective(i)
+  return {
+    id = OBJ_PREFIX .. i,
+    hidden = function(task, obj)
+      return recipients_of(task)[i] == nil
+    end,
+    optional = function(task, obj)
+      return recipients_of(task)[i] == nil or slot_state(task, i) == "lost"
+    end,
+    -- Строка под описанием: «+ Гарнизон «Х», командир Y (выполнено)» / «- Гарнизон «Х»: отряд погиб...». Имя
+    -- командира - каждый раз заново: командир погиб - его место занял другой.
+    text = function(task)
+      local r = recipients_of(task)[i]
+      if not r then
+        return nil -- пустой слот скрыт (hidden): строку цели база у него не спрашивает
+      end
+      local where = smart_title(r.smart_id)
+      if slot_state(task, i) == "lost" then
+        return task:text("st_gwd_quests_supply_obj_lost", where)
+      end
+      local name = commander_name(alife_object(r.id))
+      if name then
+        return task:text("st_gwd_quests_supply_obj", where, name)
+      end
+      return task:text("st_gwd_quests_supply_obj_noname", where)
+    end,
+    -- метка слота: на отряде, а пока гарнизон упакован - на его базе (open_target); доставка (reach) - только отряду
+    target = function(task)
+      return open_target(task, i)
+    end,
+    reach = {
+      target = function(task)
+        return open_recipient_id(task, i)
+      end,
+      radius = DELIVERY_RADIUS,
+      stay = DELIVERY_STAY
+    },
+    fetch = {section = BOX_SECTION, count = 1, take = "done"},
+    -- метка на отряде (кроме ближайшего: на нём главная метка задания) со своей подсказкой
+    spot = RECIPIENT_SPOT,
+    hint = function(task, id)
+      local r = recipients_of(task)[i]
+      return task:text("st_gwd_quests_supply_hint", smart_title(r and r.smart_id))
+    end,
+    on_done = function(task)
+      on_delivered(task, i)
+    end
+  }
+end
+
+local function slot_objectives()
+  local out = {}
+  for i = 1, MAX_RECIPIENTS do
+    out[i] = slot_objective(i)
+  end
+  return out
+end
+
+-- Этап закончен: каждый получатель снабжён или погиб, и снабжён хотя бы один (никого - это провал, его ловит fail).
+-- Обязательные слоты (живые получатели) база и так ждёт; done добавляет «снабжён хотя бы один» и сверяет счёт целиком
+local function stage_done(task)
+  local delivered, lost, total = counts(task)
+  return total > 0 and delivered > 0 and delivered + lost >= total
+end
+
+-- Деньги награды: доля REWARD.money по доставленным ящикам, округлённая до MONEY_ROUND
+local function reward_money(task)
+  local delivered, _, total = counts(task)
+  if total == 0 then
+    return 0
+  end
+  return math.floor(REWARD.money * delivered / total / MONEY_ROUND + 0.5) * MONEY_ROUND
+end
+
+-- Артефакт награды - только если никто из получателей не погиб
+local function reward_items(task)
+  local _, lost = counts(task)
+  if lost > 0 then
+    log("reward: %d recipient(s) lost - no artefact", lost)
+    return {}
+  end
+  return reward_artefacts(task)
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 5. Описание задания. Каждое поле - по справочнику (wiki\doc\addons\lua_api.md, «Задания (квесты)»). Функции def база
+-- зовёт защищённо: ошибка в них - строка [addon:gwd_quests] в логе и безопасное значение, игра идёт дальше.
+----------------------------------------------------------------------------------------------------------------------
+local TASK_DEF = {
+  -- Вид в ПДА. До выдачи (новости, диалог отмены) - название квеста; после - прогресс «Снабжение: 1 из 3»
+  title = function(task)
+    if #recipients_of(task) == 0 then
+      return "st_gwd_quests_supply_name"
+    end
+    local delivered, _, total = counts(task)
+    return task:text("st_gwd_quests_supply_title", delivered, total)
+  end,
+  descr = function(task)
+    -- «Осталось времени: %s.» - точка своя, у времени её нет ({dot = false}: «5 ч. 3 мин», а не «мин..»)
+    return task:text("st_gwd_quests_supply_descr",
+      addons.tasks.format_time(task:time_left() or TIME_LIMIT, {dot = false}))
+  end,
+  ready_descr = function(task)
+    local delivered, lost, total = counts(task)
+    if lost > 0 then
+      return task:text("st_gwd_quests_supply_ready_descr_partial", delivered, total)
+    end
+    return task:text("st_gwd_quests_supply_ready_descr", delivered, total)
+  end,
+  icon = TASK_ICON,
+
+  -- Предлагает, принимает сдачу и отмену любой торговец группировки; метка «вернитесь» - на ближайшем из них (торговец
+  -- онлайн или отряд торговцев на любой локации), а не на выдавшем
+  givers = TRADERS,
+  return_target = "nearest_any",
+
+  -- Повтор: после любого исхода - через COOLDOWN игровых секунд
+  repeatable = true,
+  cooldown = COOLDOWN,
+
+  -- Предлагать, только если опция включена и есть получатели. Заодно готовит черновик task.data (его прочитает
+  -- offer_text). Уже взятое задание и перерыв база проверяет сама.
+  available = function(task)
+    if not addons.options.get(OPT_ENABLED) then
+      return false
+    end
+    return prepare(task)
+  end,
+
+  -- Реплика торговца: куда нести, сколько ящиков, срок («Срок - %s.» - время без своей точки, {dot = false}), награда
+  -- (деньги - addons.tasks.reward_text: «25000 руб.»; после %s в строке идёт запятая, а не точка - поэтому с точкой
+  -- «руб.», без {dot = false}; имена артефактов - addons.tasks.names_text: «Медуза»; «Медуза» и «Душа»)
+  offer_text = function(task, npc)
+    if #recipients_of(task) == 0 and not prepare(task) then
+      return nil -- выбора нет (не должно быть: available уже проверил) - база возьмёт текст по умолчанию
+    end
+    return task:text("st_gwd_quests_supply_job", places_text(task), #recipients_of(task),
+      addons.tasks.format_time(TIME_LIMIT, {dot = false}), addons.tasks.reward_text({money = REWARD.money}),
+      addons.tasks.names_text(reward_artefacts(task)))
+  end,
+  -- «Берусь»: черновик ещё годится - он и выдаётся; получатель погиб или ушёл - выбор заново; выбрать некого - отказ,
+  -- НПС отвечает refuse_text
+  on_accept = function(task, npc)
+    return prepare(task)
+  end,
+  refuse_text = "st_gwd_quests_supply_refused",
+
+  -- Задание выдано (из диалога или кодом): выбор, если его не сделал диалог; ящики по числу получателей; закрепить
+  -- получателей на их смартах (restore = true: при отпуске - цель симуляции на свой смарт, см. шапку). Ящик не
+  -- выдался - выдачу отменяем (task:cancel: задания ПДА не будет).
+  on_give = function(task)
+    local data = task.data
+    if #recipients_of(task) == 0 then
+      prepare(task)
+    end
+    local list = recipients_of(task)
+    if #list == 0 then
+      utils.warn("[addon:%s] supply: no recipient squad: the task is not given", ADDON_ID)
+      task:cancel()
+      return
+    end
+    reward_artefacts(task) -- выдача кодом с готовыми данными (без prepare): артефакт награды выбираем здесь
+    data.state = {}
+    -- remove не задан ("end"): оставшиеся у игрока ящики база снимет при любом конце выдачи
+    local given = task:give_quest_item(BOX_SECTION, #list)
+    if given < #list then
+      utils.warn("[addon:%s] supply: %d of %d boxes [%s] are given (no section?): the task is not given", ADDON_ID,
+        given, #list, BOX_SECTION)
+      task:cancel()
+      return
+    end
+    for _, r in ipairs(list) do
+      if not task:send_squad(r.id, r.smart_id, {restore = true}) then
+        log("squad %s is not held at its smart %s", tostring(r.id), tostring(r.smart_id))
+      end
+    end
+    log("given: %d recipient(s) on level %s", #list, tostring(data.level))
+    task:news(task:text("st_gwd_quests_supply_news_given", #list, places_text(task)))
+  end,
+
+  -- Один этап «доставка» с MAX_RECIPIENTS целями-слотами. target этапа - главная метка задания на ближайшем получателе
+  -- (без него стрелка вела бы к первому невыполненному слоту, а не к ближайшему).
+  stages = {
+    {
+      id = "deliver",
+      target = open_recipients,
+      objectives = slot_objectives(),
+      done = stage_done
+    }
+  },
+
+  -- Гибель последнего бойца отряда-получателя - снять его сразу, не дожидаясь опроса. Упаковка гарнизона получателя
+  -- (игрок ушёл с локации) - запомнить: слот ждёт гарнизон своей базы (см. «Упакованный получатель»)
+  events = {
+    squad_on_remove = function(task, squad)
+      if task:status() ~= "active" or not squad or not utils.squad_removed_by_packing() then
+        return
+      end
+      for i, r in ipairs(recipients_of(task)) do
+        if r.id == squad.id and not slot_state(task, i) then
+          task.data.packed = task.data.packed or {}
+          task.data.packed[tostring(i)] = true
+          log("recipient %s at %s is packed into the garrison of its smart: slot %d waits", tostring(r.id),
+            tostring(r.smart_id), i)
+          return
+        end
+      end
+    end,
+    squad_on_npc_death = function(task, squad, se_npc, killer)
+      if task:status() ~= "active" or not squad or squad:npc_count() > 0 then
+        return
+      end
+      for _, r in ipairs(recipients_of(task)) do
+        if r.id == squad.id then
+          check_recipients(task, true)
+          return
+        end
+      end
+    end
+  },
+
+  -- Опрос получателей, только пока задание не готово
+  on_update = function(task)
+    check_recipients(task, true)
+  end,
+  update_period = UPDATE_PERIOD,
+  update_when = "active",
+
+  -- Реплики штатных диалогов: сдача, отмена
+  complete_text = "st_gwd_quests_supply_complete",
+  abandon_reason = "st_gwd_quests_supply_abandon_reason",
+  abandon_reply = "st_gwd_quests_supply_abandon_reply",
+
+  -- Срок - пока задание не готово (выполненное, но не сданное задание срок не проваливает)
+  time_limit = TIME_LIMIT,
+
+  -- Смена группировки и своё условие - только пока задание не готово: всё доставлено - смена группировки уже не провал
+  fail_if = {faction_changed = true},
+  fail_when = "active",
+  -- Погибли все получатели, не получив ни одного ящика (проверяется до целей, раз в 0.5-1 с)
+  fail = function(task)
+    local delivered, lost, total = counts(task)
+    if total > 0 and delivered == 0 and lost >= total then
+      return "recipients_lost"
+    end
+    return false
+  end,
+
+  -- Итоги. Новости «выполнено / провалено / отменено», снятие меток, ящиков и закрепления отрядов (с целью симуляции
+  -- на свой смарт - restore) - база сама.
+  on_fail = function(task, reason)
+    local delivered, lost, total = counts(task)
+    log("failed: %s (%d delivered, %d lost of %d)", tostring(reason), delivered, lost, total)
+    if reason == "recipients_lost" then
+      task:news(task:text("st_gwd_quests_supply_news_all_lost"))
+    end
+  end,
+  on_cancel = function(task, npc)
+    log("cancelled at %s", npc and npc:name() or "nil")
+  end,
+  on_turn_in = function(task, npc)
+    log("turned in to %s", npc and npc:name() or "nil")
+  end,
+
+  -- Награда при сдаче: деньги и артефакт - функции, база зовёт их при сдаче (данные выдачи ещё видны)
+  reward = {money = reward_money, items = reward_items},
+  on_reward = function(task, given, npc)
+    local items = {}
+    for section, n in pairs(given.items or {}) do
+      items[#items + 1] = section .. " x" .. n
+    end
+    log("reward: money %s, %s", tostring(given.money), table.concat(items, ", "))
+  end
+}
+
+----------------------------------------------------------------------------------------------------------------------
+-- 6. Регистрация (зовёт on_load точки входа gwd_quests_main, список QUESTS)
+----------------------------------------------------------------------------------------------------------------------
+-- ctx - тот же, что получил on_load точки входа: id, version, type, path, entry. Регистрации идут во время on_load
+-- аддона - их владелец gwd_quests, addon_reload снимет их сам, а состояние идущего задания база сохранит.
+function register(ctx)
+  log("register: version %s", ctx.version)
+
+  -- Опция: подпись - строка ui_mm_<id опции>, подсказка - ui_mm_<id опции>_hint (st_gwd_quests_supply.xml)
+  addons.options.register(OPT_TAB, {id = OPT_ENABLED_ID, typ = "check", default = true})
+
+  -- Старая игра без API заданий: квест пропускаем, остальное аддона работает
+  if not addons.register_task then
+    utils.warn("[addon:%s] supply: addons.register_task is missing (an old version of the game): the quest is skipped",
+      ADDON_ID)
+    return
+  end
+  if not addons.register_task(TASK_ID, TASK_DEF) then
+    utils.warn("[addon:%s] supply: the task %s is not registered (the reason is above)", ADDON_ID, TASK_ID)
+  end
+end

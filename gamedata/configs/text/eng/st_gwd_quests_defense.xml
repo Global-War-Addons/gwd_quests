@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  Строки квеста «Оборона базы» аддона gwd_quests (английский). Те же id, что в
+  text\rus\st_gwd_quests_defense.xml: отката на другой язык нет, строку, которой нет в текущем языке, игра покажет её id.
+  %s подставляет task:text(id, ...) скрипта gwd_quests_defense.script.
+-->
+<string_table>
+    <!-- Задание в ПДА (поля title, descr, ready_descr описания задания в gwd_quests_defense.script) -->
+    <string id="st_gwd_quests_defense_name">
+        <text>Base Defence</text>
+    </string>
+    <!-- %s - наша база, %s - уничтожено отрядов, %s - всего отрядов -->
+    <string id="st_gwd_quests_defense_title">
+        <text>Defend "%s": %s of %s</text>
+    </string>
+    <!-- %s - вражеская база, %s - наша база, %s - группировка врага, %s - оставшееся время -->
+    <string id="st_gwd_quests_defense_descr">
+        <text>Attack squads are moving from "%s" to "%s": the %s faction is attacking. Kill all the attackers and hold the base. Time left: %s.</text>
+    </string>
+    <string id="st_gwd_quests_defense_ready_descr">
+        <text>The attack on "%s" is beaten off. Return to any trader of the faction for the reward.</text>
+    </string>
+    <string id="st_gwd_quests_defense_obj">
+        <text>Attack squads</text>
+    </string>
+    <string id="st_gwd_quests_defense_squad_hint">
+        <text>Attack squad: %s</text>
+    </string>
+    <string id="st_gwd_quests_defense_base_hint">
+        <text>Hold the base "%s"</text>
+    </string>
+
+    <!-- Диалоги -->
+    <!-- %s - вражеская база, %s - число отрядов, %s - группировка врага, %s - наша база,
+         %s - деньги (addons.tasks.reward_text: «40000 RU»),
+         %s - артефакты награды (addons.tasks.names_text) -->
+    <string id="st_gwd_quests_defense_job">
+        <text>Scouts report: from "%s" %s squads of the %s faction are heading our way. Help us fight them off: kill them all and hold "%s". I'll pay %s and give you artefacts from the base stock: %s.</text>
+    </string>
+    <string id="st_gwd_quests_defense_refused">
+        <text>False alarm: looks like there will be no attack. Come back later.</text>
+    </string>
+    <string id="st_gwd_quests_defense_complete">
+        <text>We held out! We'd have lost the base without you. Here's what you earned.</text>
+    </string>
+    <string id="st_gwd_quests_defense_abandon_reason">
+        <text>I can't hold the base, find someone else.</text>
+    </string>
+    <string id="st_gwd_quests_defense_abandon_reply">
+        <text>Pity. We'll fight them off on our own.</text>
+    </string>
+
+    <!-- Новости от имени задания -->
+    <string id="st_gwd_quests_defense_news_given">
+        <text>Attack squads are on the move: %s. Their target is "%s".</text>
+    </string>
+    <string id="st_gwd_quests_defense_news_killed">
+        <text>An attack squad is destroyed: %s of %s.</text>
+    </string>
+    <string id="st_gwd_quests_defense_news_base_lost">
+        <text>The base "%s" is lost.</text>
+    </string>
+
+    <!-- Окно настроек, вкладка gwd_quests -->
+    <string id="ui_mm_gwd_quests_defense_enabled">
+        <text>Offer the task "Base Defence"</text>
+    </string>
+    <string id="ui_mm_gwd_quests_defense_enabled_hint">
+        <text>An example of a quest in an addon: at your own base a trader or the leader of the faction offers to beat off an attack - five squads move out of the nearest enemy base. A task already given is not cancelled.</text>
+    </string>
+</string_table>

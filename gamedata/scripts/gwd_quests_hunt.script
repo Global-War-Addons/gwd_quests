@@ -1,0 +1,405 @@
+-- gwd_quests_hunt - квест «Охота» аддона gwd_quests (пример квестов в аддонах GlobalWar).
+--
+-- Что видит игрок:
+--   1. Любой торговец группировки игрока в штатном диалоге «Есть работа?» предлагает «Охоту»: убить N бойцов
+--      враждебного отряда (N - опция в настройках) за игровые сутки. «Берусь» - задание выдано; «Другую работу»
+--      или выход из диалога - отказ, задание предлагается дальше (у этого и у других торговцев).
+--   2. Цель - ближайший к игроку враждебный отряд (мутанты или враждебная группировка; мутанты - только если их спавн
+--      включён в опциях игры, utils.mutants_enabled) на его уровне: метка задания
+--      на карте ПДА и миникарте следует за отрядом, в описании - кто это и сколько осталось времени, под описанием -
+--      строка цели «Бойцы отряда-цели: 1/3». Засчитываются только убийства бойцов отряда-цели игроком. Отряд кончился,
+--      пропал или перестал быть враждебным (игрок сменил группировку) - через несколько секунд выбирается следующий.
+--   3. Набрал N - задание «готово к сдаче»: метка «вернитесь» на ближайшем торговце группировки (на любой локации).
+--      «Я выполнил задание» у ЛЮБОГО торговца группировки - награда: 10000 и 3 аптечки (секция medkit).
+--   4. Передумал - «Хочу отказаться от задания» у любого торговца группировки (отмена).
+--   5. Не успел за сутки или погиб - провал. После провала или отмены «Охоту» можно взять снова; после успешной
+--      сдачи - больше никогда: квест разовый, один раз за игру.
+--
+-- Как устроено: всё задание - одна Lua-таблица def, её регистрирует addons.register_task (API квестов аддонов:
+-- wiki\doc\addons\howto\quests.md, справочник - раздел «Задания (квесты)» в wiki\doc\addons\lua_api.md). Дальше всё
+-- делает база (gamedata\scripts\gw_tasks.script): предлагает задание в диалогах торговцев, принимает отказ, отмену и
+-- сдачу у любого подходящего НПС, показывает прогресс, ведёт метку, проверяет срок, выдаёт награду, пишет состояние
+-- в сейв. Поэтому в модуле НЕТ того, что было в старой версии квеста (до перевода на API):
+--   - секции задания в DLTX-патче misc\task_manager.ltx - заголовок, иконка, приоритет и прочее задаются полями def;
+--   - своих условий и эффектов кондлистов (addons.register_condition / register_effect) - готовность к сдаче, срок
+--     и награду ведёт API (objectives, time_limit, reward);
+--   - своего функтора задания в task_functor - заголовок, описание и метку дают поля title, descr, objectives;
+--   - таймера выдачи timer_bus - задание предлагают торговцы;
+--   - своих save_state / load_state - данные выдачи лежат в task.data, API сохраняет их само.
+--   - своего поиска торговца для метки «вернитесь» - return_target = "nearest_any": база сама ищет ближайшего, кто
+--     принимает сдачу.
+-- Своё у квеста осталось только то, что знает лишь он: как выбрать отряд-цель, как подписать его для игрока и какие
+-- убийства засчитывать.
+--
+-- Модуль не точка входа: задание и опции регистрирует его функция register(ctx), её вызывает on_load точки входа
+-- gwd_quests_main.script (регистрации - только из on_load: так их владелец - аддон gwd_quests, и addon_reload снимает
+-- их вместе с аддоном). Своего on_game_start() у модуля нет: подписку на события (поле events) делает API.
+--
+-- Логи - utils.debug (видны при запуске с -logs или -dbgdev), строки начинаются с [addon:gwd_quests] hunt:.
+-- Весь текст для игрока - id строк из gamedata\configs\text\<язык>\st_gwd_quests_hunt.xml (rus и eng).
+
+----------------------------------------------------------------------------------------------------------------------
+-- Имена. Всё, что видно другим скриптам и сейву, начинается с id аддона: так имена не совпадут с именами базы и
+-- других аддонов (имя задания без префикса "<id аддона>_" даёт предупреждение реестра).
+----------------------------------------------------------------------------------------------------------------------
+local ADDON_ID = "gwd_quests"
+
+-- Имя задания: id задания ПДА (CGameTask), ключ состояния в сейве (m_data.gw_tasks), имя в addons.tasks.*
+local TASK_ID = "gwd_quests_hunt"
+
+-- Вкладка настроек и её опции. Ключ для addons.options.get - "<вкладка>:<опция>". Вкладка общая для всех квестов
+-- аддона (её регистрирует gwd_quests_main), id опций начинаются с id квеста - так опции квестов не пересекутся.
+local OPT_TAB = "gwd_quests"
+local OPT_ENABLED = "gwd_quests:gwd_quests_hunt_enabled"
+local OPT_KILLS = "gwd_quests:gwd_quests_hunt_kills"
+
+local DEFAULT_KILLS = 3 -- целей, если опция не прочиталась
+local TIME_LIMIT = 24 * 60 * 60 -- игровых секунд на охоту (сутки); после готовности к сдаче срок уже не идёт
+
+-- Награда при сдаче: деньги и «обычная аптечка» (секция [medkit], configs\misc\items\medical.ltx)
+local REWARD_MONEY = 10000
+local REWARD_MEDKITS = 3
+
+-- Как часто (мс реального времени) проверять, жива ли цель, и искать новую. Поиск проходит по всем отрядам
+-- симуляции, поэтому не на каждой проверке задания (а она идёт раз в 0.5-1 с), а реже: поле update_period. Сама
+-- функция-цель (target цели "kill") дешёвая - отряд по сохранённому id, - поэтому кэш def.target_period ей не нужен:
+-- тяжёлый обход отрядов живёт в on_update, а не в функции-цели.
+local TARGET_CHECK_MS = 3000
+
+-- Кто предлагает «Охоту», кто принимает сдачу и отмену - «правило НПС» API: любой торговец ("trader") той группировки,
+-- за которую играет игрок ("actor" вычисляется в момент разговора: сменил игрок группировку - сменились и торговцы).
+-- Сюжетных торговцев (Сидорович и т. п.) правило не задевает: у них нет штатного диалога работ dm_sim_ordered_task_*.
+local TRADERS = {role = "trader", faction = "actor"}
+
+-- Лог квеста: префикс аддона и имя квеста, чтобы строки разных квестов аддона различались в логе
+local function log(fmt, ...)
+  utils.debug("[addon:" .. ADDON_ID .. "] hunt: " .. fmt, ...)
+end
+
+-- Сколько целей предлагать сейчас: опция окна настроек (ползунок 1-10)
+local function kills_option()
+  return math.floor(addons.options.get(OPT_KILLS) or DEFAULT_KILLS)
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 1. Цель охоты - отряд симуляции
+--
+-- Почему отряд, а не отдельный НПС: отряд есть и офлайн (далеко от игрока), его позицию знает симуляция, метка на
+-- карте ведёт к нему с любого места уровня. Так же цель ставят задания базы «убить отряд» (task_functor.script:
+-- general_bounty_task - функтор target возвращает id отряда). API принимает такую цель как есть: число - id объекта.
+-- Отряды симуляции - таблица SIMBOARD.squads (sim_board.script): id отряда -> серверный объект sim_squad_scripted.
+----------------------------------------------------------------------------------------------------------------------
+
+-- Отряд по id, если он ещё годится в цели: существует, это отряд и в нём есть живые бойцы. Проверка нужна: id в сейве
+-- может пережить отряд, а освобождённый id движок может отдать новому объекту.
+local function squad_by_id(id)
+  local squad = id and alife_object(id)
+  if squad and IsSquad(squad) and squad:npc_count() > 0 then
+    return squad
+  end
+  return nil
+end
+
+-- Враждебен ли отряд игроку сейчас. Отношение - штатная функция базы game_relations.get_squad_goodwill_to_actor_by_id:
+-- мутанты - всегда "enemy", у людей - отношение группировки отряда к группировке игрока (с учётом relationship отряда и
+-- списка игнорируемых sim_tables.ignore). Группировка игрока берётся в момент вызова: сменил игрок группировку -
+-- вчерашний враг может стать союзником.
+local function is_hostile(squad_id)
+  return game_relations.get_squad_goodwill_to_actor_by_id(squad_id) == "enemy"
+end
+
+-- Отряд годится в цели по виду: люди - всегда, мутанты - только если спавн мутантов включён в опциях игры
+-- (utils.mutants_enabled: mm_options enable_spawn_mutants). Игрок отключил мутантов - охота только на людей.
+local function kind_ok(squad)
+  return not is_squad_monster[squad.player_id] or utils.mutants_enabled()
+end
+
+-- Ближайший к игроку враждебный отряд на его уровне (is_hostile и kind_ok выше).
+-- Дешёвые проверки (живые бойцы, тот же уровень) идут первыми: отрядов на всех уровнях бывают сотни.
+local function find_target_squad()
+  local sim = alife()
+  local se_actor = sim and sim:actor()
+  if not (se_actor and db.actor and SIMBOARD) then
+    return nil
+  end
+  local actor_pos = db.actor:position()
+  local best_id, best_dist
+  for id, squad in pairs(SIMBOARD.squads) do
+    if IsSquad(squad) and squad:npc_count() > 0 and simulation_objects.is_on_the_same_level(squad, se_actor) then
+      if kind_ok(squad) and is_hostile(id) then
+        local dist = squad.position:distance_to_sqr(actor_pos)
+        if not best_dist or dist < best_dist then
+          best_id, best_dist = id, dist
+        end
+      end
+    end
+  end
+  return best_id
+end
+
+-- Подпись цели для игрока: «отряд мутантов» или «отряд группировки «<имя>»». Имя группировки - штатная функция базы
+-- ui_mm_faction_editor.GetName (те же имена, что в подсказке отряда на карте и в редакторе фракций).
+-- Описание задания API пересчитывает раз в 0.5-1 с, поэтому подпись считается один раз на отряд и запоминается.
+-- Кэш живёт только в Lua-состоянии (в сейв не пишется): после загрузки подпись просто посчитается заново.
+local label_cache = {squad_id = nil, text = nil}
+
+local function target_label(squad)
+  if label_cache.squad_id == squad.id then
+    return label_cache.text
+  end
+  local text
+  if is_squad_monster[squad.player_id] then
+    text = game.translate_string("st_gwd_quests_hunt_target_mutants")
+  else
+    local faction = ui_mm_faction_editor.GetName(squad:get_squad_community() or squad.player_id)
+    text = strformat(game.translate_string("st_gwd_quests_hunt_target_faction"), faction)
+  end
+  label_cache = {squad_id = squad.id, text = text}
+  return text
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 2. Функции задания. Каждую API вызывает защищённо (utils.protect_addon_fn): ошибка Lua внутри - строка
+-- "! [addon:gwd_quests] task 'gwd_quests_hunt' <что> failed:" со стеком в логе и безопасное значение (текст по
+-- умолчанию, нет метки, условие ложно), игра и задание идут дальше. Первый аргумент у всех - объект задания task:
+--   task.data       - данные этой выдачи: сохраняются в сейв сами (числа, строки, bool, таблицы из них);
+--   task:progress("kill") -> n, N; task:add_progress("kill", 1); task:status(); task:time_left(); task:text(id, ...);
+--   task:news(текст); task:refresh() - полный список в wiki\doc\addons\lua_api.md, «Объект задания».
+----------------------------------------------------------------------------------------------------------------------
+
+-- Отряд-цель этой выдачи или nil (цели нет: перебит, ушёл, ещё не найден)
+local function current_target(task)
+  return squad_by_id(task.data.squad_id)
+end
+
+-- Заголовок в ПДА. В списке «Текущие задания» движок показывает только заголовок (описание - во всплывающей
+-- подсказке), поэтому прогресс - прямо в нём: «Охота: 1 из 3». API зовёт функцию раз в 0.5-1 с и сам меняет текст
+-- в ПДА, когда результат изменился. Можно вернуть id строки или готовый текст.
+local function hunt_title(task)
+  local n, need = task:progress("kill")
+  if need <= 0 then
+    return "st_gwd_quests_hunt_name"
+  end
+  return task:text("st_gwd_quests_hunt_title", math.min(n, need), need)
+end
+
+-- Описание: кто цель и сколько осталось времени. Строку цели «Бойцы отряда-цели: 1/3» API допишет под описанием сам
+-- (из objectives, поле text). В состоянии «готово к сдаче» API показывает своё описание «Задание выполнено. Вернитесь
+-- за наградой.» (поле ready_descr не задано), поэтому эта функция зовётся только, пока охота идёт.
+-- Время - format_time с {dot = false}: «23 ч. 15 мин» без точки в конце, потому что строки описания сами ставят точку
+-- после времени («Осталось времени: %s.»); без этого вышло бы «мин..».
+local function hunt_descr(task)
+  local left = addons.tasks.format_time(task:time_left() or 0, {dot = false}) -- «23 ч. 15 мин»
+  local squad = current_target(task)
+  if squad then
+    return task:text("st_gwd_quests_hunt_descr", target_label(squad), left)
+  end
+  return task:text("st_gwd_quests_hunt_descr_search", left)
+end
+
+-- Проверка цели - колбэк on_update (не чаще раза в TARGET_CHECK_MS, поле update_period). Цель пропала (отряд перебит,
+-- в том числе не игроком, снят с симуляции, ушёл на другой уровень, или игрок сам перешёл на другой уровень) или
+-- перестала быть враждебной (игрок сменил группировку, отношения группировок изменились) - ищем новую. Пока подходящего
+-- отряда нет, squad_id = nil: метки нет, в описании - «цель ищется», поиск повторяется.
+-- В состоянии «готово к сдаче» цель уже не нужна: update_when = "active" (ниже) - API там on_update не зовёт.
+local function check_target(task)
+  local squad = current_target(task)
+  if squad and simulation_objects.is_on_the_same_level(squad, alife():actor()) and kind_ok(squad) and
+    is_hostile(squad.id) then
+    return
+  end
+  local new_id = find_target_squad()
+  if new_id == task.data.squad_id then
+    return
+  end
+  task.data.squad_id = new_id
+  if new_id then
+    local label = target_label(alife_object(new_id))
+    -- Новость от имени задания: заголовок - текущий заголовок задания, иконка - иконка задания (поле icon)
+    task:news(task:text("st_gwd_quests_hunt_news_target", label))
+    log("new target: squad %s (%s)", new_id, label)
+  else
+    log("no hostile squad on this level, the target is searched again in %s ms", TARGET_CHECK_MS)
+  end
+  -- Метку и описание - сразу, не дожидаясь следующей проверки задания
+  task:refresh()
+end
+
+-- Смерть бойца отряда: событие базы squad_on_npc_death(squad, se_npc, killer) из sim_squad_scripted:on_npc_death.
+-- Все три - серверные объекты; killer может быть nil. Приходит и для людей, и для мутантов, онлайн и офлайн, уже после
+-- unregister_member: squad:npc_count() - без погибшего. API подписан на событие сам (поле events) и зовёт обработчик,
+-- только пока задание выдано, первым аргументом - task.
+local function on_squad_npc_death(task, squad, se_npc, killer)
+  if task:status() ~= "active" or not squad or squad.id ~= task.data.squad_id then
+    return
+  end
+  -- Отряд-цель кончился (кто бы ни убил последнего): следующую цель найдёт check_target
+  if squad:npc_count() == 0 then
+    task.data.squad_id = nil
+  end
+  -- Засчитываем только убийства самим игроком (id актора - db.actor:id()). Убийства напарников квест сознательно не
+  -- засчитывает; засчитать и их - addons.tasks.is_actor_side(killer): игрок или боец отряда-напарника.
+  if not (killer and db.actor and killer.id == db.actor:id()) then
+    return
+  end
+  -- Прогресс цели "kill". Когда он дойдёт до count, API сам отметит цель выполненной, переведёт задание в «готово к
+  -- сдаче», пошлёт новость и перенесёт метку на торговца - завершать задание здесь не нужно.
+  local n = task:add_progress("kill", 1)
+  local _, need = task:progress("kill")
+  task:news(task:text("st_gwd_quests_hunt_news_kill", math.min(n or 0, need), need))
+  log("kill %s of %s: %s", n, need, se_npc and se_npc:section_name() or "?")
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 3. Описание задания для addons.register_task: все поля необязательные, полный список - в справочнике
+-- (wiki\doc\addons\lua_api.md, «Задания (квесты)»). Строковые тексты - id строк (API переводит их сам).
+----------------------------------------------------------------------------------------------------------------------
+local HUNT = {
+  -- Вид в ПДА: заголовок и описание (функции - живой текст), иконка (текстура базы), приоритет, второстепенное
+  title = hunt_title,
+  descr = hunt_descr,
+  icon = "ui_inGame2_Nochnaya_ohota",
+  prior = 30,
+  storyline = false,
+
+  -- Кто предлагает, кому сдавать, у кого отменять. "givers" - любой НПС из правила givers (а не только выдавший),
+  -- поэтому взять у одного торговца, а сдать или отменить у другого - можно. Оба поля здесь дают то же, что значения
+  -- по умолчанию (turn_in = "givers"; cancel = "turn_in" - у тех же, кто принимает сдачу, то есть тоже у givers), и
+  -- записаны явно, чтобы было видно.
+  givers = TRADERS,
+  turn_in = "givers",
+  cancel = "givers",
+  -- Кто отмечен на карте, когда задание готово к сдаче. "nearest_any" - ближайший к игроку из тех, кто принимает
+  -- сдачу: торговец онлайн рядом или отряд торговцев группировки (<группировка>_sim_squad_trader) на любой локации.
+  -- По умолчанию ("nearest") API сначала берёт выдавшего торговца, если он жив, - квесту нужен именно ближайший:
+  -- сдать можно любому торговцу группировки. Кого API выбрало, видно через task:return_target().
+  return_target = "nearest_any",
+
+  -- Разовость. repeatable = false (по умолчанию): после успешной сдачи задание больше не предлагается никогда (это
+  -- помнит история задания в сейве). После провала или отмены его можно взять снова: retry не задан (true).
+  -- retry = false сделал бы одну попытку на всю игру.
+  repeatable = false,
+
+  -- Предлагать ли сейчас: опция «Выдавать задание «Охота»» включена. Уже взятое, выполненное или на перерыве задание
+  -- API не предлагает само - проверять это здесь не нужно. Опцию можно выключить и во время охоты: идущее задание она
+  -- не снимает.
+  available = function(task)
+    return addons.options.get(OPT_ENABLED) and true or false
+  end,
+
+  -- Реплика торговца с предложением (диалог «Есть работа?»): id строки с %s - число целей, срок в часах и награда.
+  -- Числа берутся из констант модуля, а не пишутся в строку: поменяли награду или срок - реплика не разойдётся с ними.
+  offer_text = function(task, npc)
+    return task:text("st_gwd_quests_hunt_job", kills_option(), math.floor(TIME_LIMIT / 3600),
+      addons.tasks.reward_text({money = REWARD_MONEY}), REWARD_MEDKITS)
+  end,
+  -- Реплика торговца при сдаче, фраза игрока при отказе и ответ торговца на неё (штатные диалоги
+  -- dm_sim_ordered_task_*). Без них были бы общие фразы базы.
+  complete_text = "st_gwd_quests_hunt_complete",
+  abandon_reason = "st_gwd_quests_hunt_abandon_reason",
+  abandon_reply = "st_gwd_quests_hunt_abandon_reply",
+
+  -- Задание выдано («Берусь»): task.data только что создан (у каждой выдачи свои данные). Число целей снимаем с
+  -- опции один раз - смена опции во время охоты задание не меняет. Цель ищем сразу: после on_give создаётся задание
+  -- ПДА, и его заголовок, описание и метка уже видят данные.
+  on_give = function(task)
+    label_cache = {squad_id = nil, text = nil}
+    task.data.need = kills_option()
+    task.data.squad_id = find_target_squad()
+    log("given by %s: %s target(s), target squad %s", tostring(task:giver_id()), task.data.need,
+      tostring(task.data.squad_id))
+  end,
+
+  -- Одна цель с прогрессом. count - функция: число целей известно только после выдачи (on_give). target - отряд-цель:
+  -- он становится главной меткой задания (метка задания ПДА, следует за отрядом, ведёт и с другого уровня).
+  -- spot = false - без дополнительной метки red_location на том же отряде.
+  objectives = {
+    {
+      id = "kill",
+      text = "st_gwd_quests_hunt_obj",
+      count = function(task, obj)
+        return task.data.need or DEFAULT_KILLS
+      end,
+      target = function(task)
+        local squad = current_target(task)
+        return squad and squad.id or nil
+      end,
+      spot = false
+    }
+  },
+
+  -- Убийства считает событие шины, цель проверяет тик задания: on_update не чаще раза в update_period мс и только
+  -- пока задание не готово к сдаче (update_when = "active"; по умолчанию "always" - и в состоянии «готово»)
+  events = {
+    squad_on_npc_death = on_squad_npc_death
+  },
+  on_update = check_target,
+  update_period = TARGET_CHECK_MS,
+  update_when = "active",
+
+  -- Срок: игровые сутки от выдачи. Срок идёт, пока цель не выполнена: набрав нужное число, игрок может идти к
+  -- торговцу без спешки (time_limit_until = "turn_in" продлил бы срок и на сдачу).
+  time_limit = TIME_LIMIT,
+  -- Своё условие провала: игрок погиб. Вернуть строку - причина провала (её получит on_fail)
+  fail = function(task)
+    if db.actor and not db.actor:alive() then
+      return "actor_dead"
+    end
+    return false
+  end,
+
+  -- Награда при сдаче: деньги и предметы. Новости «получено N руб.» и «получен предмет» база пошлёт сама, что выдано -
+  -- база пишет в лог и передаёт в on_reward (ниже).
+  reward = {money = REWARD_MONEY, items = {medkit = REWARD_MEDKITS}},
+
+  -- Колбэки концов - только лог: новости «Задание выполнено / провалено» база шлёт сама, метки снимает API
+  on_complete = function(task)
+    log("ready to turn in: %s of %s", task:progress("kill"))
+  end,
+  on_turn_in = function(task, npc)
+    log("turned in to %s", npc and npc:name() or "?")
+  end,
+  -- После выдачи награды: given - что выдано на деле (секции, которых нет в игре, база пропускает):
+  -- given.money, given.items = {[секция] = число}
+  on_reward = function(task, given, npc)
+    log("reward: %s money, %s medkit(s)", tostring(given.money), tostring(given.items.medkit))
+  end,
+  on_fail = function(task, reason)
+    log("failed: %s", reason) -- "time" - срок, "actor_dead" - из fail выше
+  end,
+  on_cancel = function(task, npc)
+    log("cancelled at %s", npc and npc:name() or "?")
+  end
+}
+
+----------------------------------------------------------------------------------------------------------------------
+-- 4. Регистрации квеста. Точка входа аддона ([lua] entry в addon.ltx) - модуль gwd_quests_main: движок вызывает
+-- только его on_load(ctx), а тот вызывает register(ctx) каждого квеста. Свою функцию on_load у модуля квеста не
+-- заводим: движок её не вызовет, а одинаковое имя путало бы при чтении.
+----------------------------------------------------------------------------------------------------------------------
+
+-- register вызывается из on_load точки входа в каждом Lua-состоянии: в главном меню и при старте или загрузке партии,
+-- до постройки меню, окна настроек и ПДА. Здесь - только регистрации: alife() ещё nil, актора и уровня нет.
+-- ctx - тот же, что получил on_load: id, version, type (из [addon]), path (папка аддона), entry (имя модуля входа).
+-- Ошибка Lua здесь игру не закрывает: аддон помечается failed, всё зарегистрированное до ошибки снимается.
+function register(ctx)
+  log("register: version %s", ctx.version)
+
+  -- Опции. Вкладку gwd_quests уже зарегистрировал gwd_quests_main (подпись - строка ui_mm_gwd_quests), значения
+  -- хранятся в axr_options.ltx, секция [gwd_quests] (владелец - этот аддон). Строки опции: подпись - ui_mm_<id>,
+  -- подсказка - ui_mm_<id>_hint (обе строки обязательны, иначе игрок увидит id). check хранится ключом enable_<id>,
+  -- track - ключом <id>: enable_gwd_quests_hunt_enabled, gwd_quests_hunt_kills.
+  addons.options.register(OPT_TAB, {id = "gwd_quests_hunt_enabled", typ = "check", default = true})
+  addons.options.register(OPT_TAB,
+    {id = "gwd_quests_hunt_kills", typ = "track", default = DEFAULT_KILLS, min = 1, max = 10, value_display = true})
+
+  -- Старая версия игры без API квестов: задание не регистрируем, а пишем в лог, почему (остальное аддона работает)
+  if not addons.register_task then
+    utils.warn("[addon:%s] addons.register_task is missing (an old game version): the quest %s is skipped", ADDON_ID,
+      TASK_ID)
+    return
+  end
+  -- Задание. Состояние уже идущей охоты (после загрузки сейва или addon_reload) API хранит само: регистрация с тем же
+  -- TASK_ID подхватывает его, этапы и task.data на месте.
+  addons.register_task(TASK_ID, HUNT)
+end

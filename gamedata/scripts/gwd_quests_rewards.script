@@ -1,0 +1,211 @@
+-- gwd_quests_rewards - общие награды квестов аддона gwd_quests: «пара обычных артефактов» вместо оружия.
+--
+-- План: plans\addon_quests\plan.md, раздел 11. Справочник API наград: wiki\doc\addons\howto\quests.md (поле reward).
+--
+-- Зачем модуль. API квестов базы (gw_tasks.script) умеет выдать предметы списком (reward.items), один случайный
+-- предмет (addons.tasks.give_random_item) и случайное оружие с патронами (reward.one_of). «N разных случайных
+-- предметов из списка» в API нет - этот модуль выбирает их сам и отдаёт базе обычным списком reward.items.
+--
+-- Как квест выдаёт артефакты (образец - gwd_quests_defense.script):
+--   1. В начале модуля квеста - одна таблица награды: local REWARD = {money = 40000, artefacts = 2, rank = 2}.
+--   2. Артефакты выбираются ДО выдачи - в available / offer_text (черновик task.data): так НПС в предложении
+--      называет, что именно даст. task_artefacts(task, n, opts) выбирает их один раз и кладёт в
+--      task.data.reward_artefacts - дальше база сохраняет их вместе с данными задания (сейв/лоад их не меняет).
+--   3. Текст предложения - хелперами базы, своих функций имён у модуля нет:
+--      - addons.tasks.names_text(список) - «Медуза» и «Ночная звезда» на языке игры (имена - из inv_name секций,
+--        кавычки уже в них; последнее «и» - строка базы st_gw_task_list_and);
+--      - addons.tasks.reward_text(nil, task, {dot = false}) - вся награда одной строкой: «40000 руб., «Медуза» и
+--        «Душа»» (деньги, затем предметы reward.items). База зовёт функции награды так же, как при сдаче, поэтому
+--        reward.items с task_artefacts даёт в тексте те же артефакты (образцы - gwd_quests_leader, _contract).
+--        {dot = false} - без точки в конце («руб.»): строка перевода ставит свою точку после %s.
+--   4. Награда: reward = {money = ..., items = function(task) return gwd_quests_rewards.task_artefacts(task, ...) end}.
+--      reward.items-функцию база зовёт при сдаче; она вернёт те же артефакты, что назвал НПС. Задание, выданное без
+--      предложения (кодом, addons.tasks.give) или взятое в старой версии аддона, получит случайные артефакты при
+--      сдаче - task_artefacts выберет их тогда.
+--
+-- Какие артефакты «обычные» (список ARTEFACTS ниже). Обычный артефакт - тот, что рождается в аномалиях Зоны: его
+-- секция наследует af_base (или af_base_1), стоит в списках artefacts = ... полей аномалий
+-- (configs\scripts\<локация>\anomaly\*.ltx) и продаётся торговцами. Не берём:
+--   - результаты трансмутации у Сахарова (configs\misc\artefacts_new.ltx: af_sponge*, af_baloon_2..4,
+--     af_gold_fish_2..4, af_electra_moonlight_2..4, af_fireball_2..4, af_moon*, af_orb, af_cristall_rock,
+--     af_dummy_ext_battery; рецепты - scripts\yantar_transmutation_recipes.script). Их секция наследует секцию
+--     обычного артефакта (af_baloon_2:af_baloon) - в игре они только из трансмутации;
+--   - служебные секции: af_base, af_base_1, af_*_absorbation (коэффициенты защиты артефакта, не предмет),
+--     af_activation_* (активация в аномалии);
+--   - сюжетные и квестовые: jup_b1_half_artifact, af_quest_b14_twisted (af_rank = 0, нужны заданиям базы);
+--   - уникальные: af_compass, af_oasis_heart (af_rank = 0, стоимость 100000+), af_blood_flower (200000, особый
+--     артефакт аномального поля Припяти), af_dummy_pellicle (af_rank = 0, только «стартовый» артефакт генератора
+--     аномалий) - их редкость - часть игры, раздавать их квестами нельзя.
+-- Итого 31 артефакт: 23 из configs\misc\artefacts.ltx и 8 из configs\misc\artefacts_soc.ltx (артефакты ТЧ - тоже
+-- рождаются в аномалиях, продаются и идут в рецепты трансмутации как компоненты).
+--
+-- Ранг - значение af_rank секции (1 - младший, 2 - средний, 3 - старший): по нему же игра раскладывает артефакты по
+-- аномалиям. Стоимость (cost) в комментариях - для ориентира, фильтр opts.cost_min / cost_max читает её из игры.
+--
+-- Секции, которых в игре нет (артефакт удалил другой аддон), и секции без inv_name пропускаются с предупреждением в
+-- логе (один раз на секцию); проверку всего списка при старте игры делает on_game_start ниже. Модуль лежит в корне
+-- gamedata\scripts\ аддона - движок загружает его по имени при первом обращении gwd_quests_rewards.<функция>, а
+-- on_game_start() вызывает сам. register(ctx) у модуля нет: заданий и опций он не регистрирует, поэтому в список
+-- QUESTS gwd_quests_main его не вносят.
+--
+-- Логи - utils.debug (видны при запуске с -logs или -dbgdev), строки начинаются с [addon:gwd_quests] rewards:.
+
+local ADDON_ID = "gwd_quests"
+
+-- Ранги: значения af_rank секций артефактов. Квесты пишут gwd_quests_rewards.RANK_MIDDLE, а не голое число 2.
+RANK_JUNIOR = 1
+RANK_MIDDLE = 2
+RANK_SENIOR = 3
+
+-- Ключ в task.data, под которым task_artefacts хранит выбранные артефакты
+local DATA_KEY = "reward_artefacts"
+
+-- Обычные артефакты по рангам (см. шапку: что значит «обычный» и что исключено). Порядок внутри ранга - по типу
+-- аномалии; на выбор он не влияет. Ранг и стоимость - из ltx на 2026-11-12.
+local ARTEFACTS = {
+  [RANK_JUNIOR] = {
+    "af_medusa",           -- Медуза, гравитационные, 9000
+    "af_cristall_flower",  -- Каменный цветок, гравитационные, 8000
+    "af_cristall",         -- Кристалл, термические, 7000
+    "af_fireball",         -- Огненный шар, термические, 9000
+    "af_blood",            -- Кровь камня, химические, 7000
+    "af_mincer_meat",      -- Ломоть мяса, химические, 9000
+    "af_electra_sparkler", -- Бенгальский огонь, электрические, 7000
+    "af_electra_flash",    -- Вспышка, электрические, 9000
+    "af_drops",            -- Капля (ТЧ), термические, 6000
+    "af_ameba_slime",      -- Слизь (ТЧ), химические, 6000
+    "af_ameba_slug",       -- Слизняк (ТЧ), химические, 7500
+    "af_ameba_mica",       -- Слюда (ТЧ), химические, 9000
+    "af_dummy_spring",     -- Пружина (ТЧ), электрические, 9000
+    "af_rusty_thorn",      -- Колючка (ТЧ), 6000
+    "af_rusty_kristall",   -- Кристаллическая колючка (ТЧ), 8500
+    "af_rusty_sea",        -- Морской ёж (ТЧ), 9000
+  },
+  [RANK_MIDDLE] = {
+    "af_night_star",        -- Ночная звезда, гравитационные, 11000
+    "af_vyvert",            -- Выверт, гравитационные, 13000
+    "af_dummy_glassbeads",  -- Мамины бусы, термические, 11000
+    "af_soul",              -- Душа, химические, 11000
+    "af_fuzz_kolobok",      -- Колобок, химические, 17000
+    "af_electra_moonlight", -- Лунный свет, электрические, 11000
+    "af_dummy_battery",     -- Батарейка, электрические, 11000
+  },
+  [RANK_SENIOR] = {
+    "af_gravi",       -- Грави, гравитационные, 17000
+    "af_gold_fish",   -- Золотая рыбка, гравитационные, 25000
+    "af_eye",         -- Глаз, термические, 17000
+    "af_fire",        -- Пламя, термические, 23000
+    "af_baloon",      -- Пузырь, химические, 23000 (не путать с af_baloon_2..4 - это трансмутация)
+    "af_glass",       -- Светляк, химические, 19000
+    "af_dummy_dummy", -- Пустышка, электрические, 17000
+    "af_ice",         -- Снежинка, электрические, 23000
+  },
+}
+
+local function log(fmt, ...)
+  utils.debug("[addon:" .. ADDON_ID .. "] rewards: " .. fmt, ...)
+end
+
+-- Предупреждение о плохой секции - один раз на секцию за сессию, а не при каждом выборе награды
+local warned = {}
+
+-- Секция годится в награду: есть в игре и у неё есть inv_name (иначе предмет без имени и текст предложения пуст)
+local function usable(section)
+  local ini = system_ini()
+  local ok = ini:section_exist(section) and ini:r_string_ex(section, "inv_name") ~= nil
+  if not ok and not warned[section] then
+    warned[section] = true
+    utils.warn("[addon:%s] rewards: no section [%s] (or no inv_name in it): the artefact is skipped", ADDON_ID,
+      section)
+  end
+  return ok
+end
+
+-- Подходит ли секция под фильтр opts (см. artefacts)
+local function matches(section, rank, opts)
+  if opts.rank and rank ~= opts.rank then
+    return false
+  end
+  if opts.rank_min and rank < opts.rank_min then
+    return false
+  end
+  if opts.rank_max and rank > opts.rank_max then
+    return false
+  end
+  if opts.exclude and opts.exclude[section] then
+    return false
+  end
+  if opts.cost_min or opts.cost_max then
+    -- r_float_ex без мемоизации (_g.script) не берёт значение по умолчанию: секция без cost - nil
+    local cost = tonumber(system_ini():r_float_ex(section, "cost", 0)) or 0
+    if (opts.cost_min and cost < opts.cost_min) or (opts.cost_max and cost > opts.cost_max) then
+      return false
+    end
+  end
+  return true
+end
+
+-- Обычные артефакты, которые есть в игре, под фильтр opts - новый массив секций (его можно менять).
+-- opts (всё необязательно):
+--   rank = N                 - только этот ранг (RANK_JUNIOR / RANK_MIDDLE / RANK_SENIOR);
+--   rank_min, rank_max = N   - ранг в диапазоне;
+--   cost_min, cost_max = N   - стоимость (cost из ltx) в диапазоне;
+--   exclude = {[секция] = true} - не брать эти секции (например, уже выданные игроку раньше).
+function artefacts(opts)
+  opts = opts or {}
+  local out = {}
+  for rank = RANK_JUNIOR, RANK_SENIOR do
+    for _, section in ipairs(ARTEFACTS[rank]) do
+      if matches(section, rank, opts) and usable(section) then
+        out[#out + 1] = section
+      end
+    end
+  end
+  return out
+end
+
+-- n РАЗНЫХ случайных обычных артефактов под фильтр opts (как у artefacts) - массив секций. Подходящих меньше n -
+-- вернёт сколько есть (и предупреждение в лог): квест выдаст меньше, но не упадёт.
+function random_artefacts(n, opts)
+  n = math.floor(tonumber(n) or 0)
+  local pool = artefacts(opts)
+  if n > #pool then
+    utils.warn("[addon:%s] rewards: %d artefact(s) asked, only %d fit the filter", ADDON_ID, n, #pool)
+    n = #pool
+  end
+  -- Частичная перетасовка Фишера-Йетса: на i-е место - случайная секция из ещё не взятых [i..#pool]. Повторов нет,
+  -- каждый набор равновероятен.
+  local out = {}
+  for i = 1, n do
+    local j = math.random(i, #pool)
+    pool[i], pool[j] = pool[j], pool[i]
+    out[i] = pool[i]
+  end
+  return out
+end
+
+-- Артефакты награды задания: при первом вызове выбирает n разных артефактов (opts - как у artefacts) и кладёт их в
+-- task.data.reward_artefacts, дальше возвращает их же. До выдачи task.data - черновик следующей выдачи: выбранное
+-- в available / offer_text перейдёт в данные выданного задания, база сохранит их в сейве. Возвращает массив секций -
+-- его можно отдать прямо в reward.items (массив = по одной штуке каждой секции).
+function task_artefacts(task, n, opts)
+  local data = task.data
+  local list = data[DATA_KEY]
+  if type(list) ~= "table" then
+    list = random_artefacts(n, opts)
+    data[DATA_KEY] = list
+    log("task %s: picked %s", tostring(task.id), table.concat(list, ", "))
+  end
+  return list
+end
+
+-- Старт игры (движок зовёт on_game_start у модулей аддона сам): проверить весь список - пропавшая секция видна в
+-- логе сразу, а не при первой сдаче квеста
+function on_game_start()
+  local total = 0
+  for rank = RANK_JUNIOR, RANK_SENIOR do
+    total = total + #ARTEFACTS[rank]
+  end
+  local ok = #artefacts()
+  log("%d of %d artefacts are in the game", ok, total)
+end

@@ -1,0 +1,534 @@
+-- gwd_quests_medicine - квест «Медикаменты после атаки» аддона gwd_quests (пример квестов в аддонах GlobalWar).
+--
+-- План: plans\addon_quests\plan.md, раздел 11 (журнал: квесты №7 и №8). Справочник API: wiki\doc\addons\howto\quests.md
+-- (fetch и фильтр accept, правила НПС, награда) и раздел «Задания (квесты)» в wiki\doc\addons\lua_api.md. Событие
+-- атаки - smart_terrain_on_attack (wiki\doc\plugins\api\events_list.md).
+--
+-- Что делает. На базу группировки игрока недавно напали - у медика кончаются медикаменты. Медик или торговец ЭТОЙ
+-- базы в диалоге «Есть работа?» просит принести аптечки и/или бинты. Сдать - там же (медику или торговцу той же
+-- базы), предметы забираются.
+--   - «Недавно атаковали» - событие шины smart_terrain_on_attack: отряд вышел на смарт, владелец которого в этот
+--     момент - группировка игрока. Модуль сам слушает событие (on_game_start) и помнит по базе время последней атаки
+--     и группировку нападавших; запись хранится в сейве (save_state / load_state, время - utils.CTime_to_table).
+--     Атака должна быть не старше ATTACK_WINDOW игровых часов, база - всё ещё наша.
+--   - Кто выдаёт. Медик (роль "medic") или торговец (роль "trader") группировки игрока, отряд которого стоит на
+--     атакованной базе. Своего диалога работ у сим-медиков (sim_default_<группировка>_medik в
+--     configs\gameplay\character_desc_*.xml) нет, но база показывает им общий диалог работ («Есть работа?», «Я
+--     выполнил задание», «Хочу отказаться» - диалоги gw_task_*_dialog инфопоршня global_dialogs), когда у реестра
+--     заданий есть что-то для этого НПС. Поэтому предлагает и принимает задание и медик, и торговец базы - кто
+--     окажется рядом; у торговца - в его штатном диалоге.
+--   - Задание - один из вариантов набора (VARIANTS): только аптечки, только бинты или аптечки и бинты; количество -
+--     случайное в пределах варианта. Две цели-слота fetch (аптечки и бинты): слот, которого нет в варианте, -
+--     optional + hidden. Аптечка - любая из MEDKITS (обычная, армейская, научная). Фильтр accept - функция: категория
+--     "medical" (utils.item_category: для medkit*, bandage - "medical" по debugger_category = consumable,medical из
+--     configs\misc\items\base.ltx). Квестовые, в слоте инвентаря (например, в руках при использовании) и на поясе
+--     база не засчитывает и не забирает сама (fetch).
+--   - Награда (REWARD) - деньги и репутация: деньги - базовая цена набора (cost обычной аптечки и бинта) x pay плюс
+--     bonus. pay = 2 больше множителя, по которому свой торговец продаёт медикаменты игроку (sell_medical = 1.5,
+--     configs\misc\trade\profiles\medical.ltx): купил у торговца и отнёс - всё равно в плюсе.
+--   - Срок - TIME_LIMIT (сутки) до готовности. Повтор - на базу не чаще BASE_COOLDOWN после прошлой выдачи там и только
+--     после НОВОЙ атаки: каждая атака даёт не больше одного задания (флаг served записи базы). Задание одно на игру
+--     (активно одно), после сдачи, провала или отмены его снова можно взять на другой атакованной базе.
+--
+-- Крайние случаи:
+--   - база ушла к другой группировке - провал base_lost (неизвестный владелец - плагин gw_eoc не ответил - не
+--     проваливает);
+--   - игрок сменил группировку - провал faction_changed (fail_if базы);
+--   - выдано из кода (addons.tasks.give) без черновика - провал no_target;
+--   - медика и торговца на базе нет (погибли, гарнизон упакован) - метка на самой базе, сдать можно новому, когда
+--     плагин войны посадит его в слот (проверяется база отряда, а не id НПС);
+--   - сейв/лоад - данные выдачи в task.data (сохраняет база), записи атак - в m_data.gwd_quests_medicine.
+--
+-- Что показывает (по порядку в файле):
+--   1. своя подписка модуля на событие шины (RegisterScriptCallback в on_game_start) и своё состояние в сейве -
+--      когда условие выдачи копится между выдачами, а поле events задания (оно живёт только пока задание активно)
+--      не подходит;
+--   2. правило givers списком ролей и с check: только НПС атакованной базы;
+--   3. цели-слоты fetch с accept-функцией (фильтр utils.item_filter {category = "medical"} и проверка «предмет не
+--      надет и не квестовый») и списком секций в функции section;
+--   4. награда деньги + reputation, текст награды - addons.tasks.reward_text.
+--
+-- Логи - utils.debug (видны при запуске с -logs или -dbgdev), строки начинаются с [addon:gwd_quests] medicine:.
+-- Весь текст для игрока - id строк из gamedata\configs\text\<язык>\st_gwd_quests_medicine.xml.
+
+----------------------------------------------------------------------------------------------------------------------
+-- Имена и числа
+----------------------------------------------------------------------------------------------------------------------
+local ADDON_ID = "gwd_quests"
+
+-- Имя задания: id задания ПДА и ключ его записи в сейве (m_data.gw_tasks). Секции в task_manager.ltx нет.
+local TASK_ID = "gwd_quests_medicine"
+
+-- Опция «предлагать квест» на вкладке gwd_quests (её регистрирует gwd_quests_main): ключ "<вкладка>:<опция>"
+local OPT_TAB = "gwd_quests"
+local OPT_ENABLED_ID = "gwd_quests_medicine_enabled"
+local OPT_ENABLED = OPT_TAB .. ":" .. OPT_ENABLED_ID
+
+-- Ключ состояния модуля в сейве скриптов (m_data): записи атак по базам
+local SAVE_KEY = "gwd_quests_medicine"
+
+local HOUR = 60 * 60
+
+-- Атака считается «недавней» столько игровых секунд после выхода атакующего отряда
+local ATTACK_WINDOW = 12 * HOUR
+
+-- На одной базе - не чаще раза в столько игровых секунд (от прошлой выдачи там), и только после новой атаки
+local BASE_COOLDOWN = 24 * HOUR
+
+-- Срок: сутки до готовности (собранные медикаменты не горят, пока игрок идёт на базу)
+local TIME_LIMIT = 24 * HOUR
+
+-- Как часто (мс реального времени) искать отряд медика / торговца базы для метки: поиск обходит все отряды симуляции
+local TARGET_PERIOD = 5000
+
+-- Иконка задания в ПДА и в новостях (configs\ui\textures_descr\ui_actor_newsmanager_icons.xml)
+local TASK_ICON = "ui_inGame2_Pripasi"
+
+-- Что засчитывается аптечкой и бинтом. Секции, которых нет в игре (их удалил другой аддон), пропускаются
+local MEDKITS = {"medkit", "medkit_army", "medkit_scientic"} -- Аптечка 1375, Армейская 1925, Научная 2420
+local BANDAGES = {"bandage"}                                 -- Бинт 88
+
+-- Варианты набора: id - для логов; medkits / bandages - {от, до} штук (нет поля - этого в наборе нет)
+local VARIANTS = {
+  {id = "medkits", medkits = {4, 6}},
+  {id = "bandages", bandages = {10, 15}},
+  {id = "mixed", medkits = {2, 3}, bandages = {5, 8}},
+}
+
+-- Награда: money = (medkits x cost(medkit) + bandages x cost(bandage)) x pay + bonus; reputation - репутация игрока.
+-- Для сравнения: «Охота» - 10000 и 3 аптечки, «Снабжение» - 25000 и артефакт. Набор «5 аптечек» - около 18750.
+local REWARD = {pay = 2, bonus = 5000, reputation = 15}
+
+----------------------------------------------------------------------------------------------------------------------
+-- Помощники
+----------------------------------------------------------------------------------------------------------------------
+local function log(fmt, ...)
+  utils.debug("[addon:" .. ADDON_ID .. "] medicine: " .. fmt, ...)
+end
+
+-- Общие помощники аддона (gwd_quests_common): время таблицей (utils.CTime_to_table - так оно лежит и в памяти, и в
+-- сейве), названия базы и группировки, владелец смарта (nil, false - плагин gw_eoc не ответил), база отряда и НПС
+local now_table = gwd_quests_common.now_table
+local seconds_since = gwd_quests_common.seconds_since_table
+local base_title = gwd_quests_common.base_title
+local faction_title = gwd_quests_common.faction_title
+local base_owner = gwd_quests_common.base_owner
+local squad_base = gwd_quests_common.squad_base
+local npc_base = gwd_quests_common.npc_base
+
+-- Секции списка, которые есть в игре
+local function existing(list)
+  local ini = system_ini()
+  local out = {}
+  for _, section in ipairs(list) do
+    if ini:section_exist(section) then
+      out[#out + 1] = section
+    end
+  end
+  return out
+end
+
+local function cost(section)
+  local ini = system_ini()
+  if not ini:section_exist(section) then
+    return 0
+  end
+  return ini:r_float_ex(section, "cost", 0)
+end
+
+-- fetch.accept слотов: медикамент (категория "medical", utils.item_filter строится при первом вызове); слоты, пояс и
+-- квестовые предметы база исключает сама
+local medical_filter = nil
+
+local function accept_medical(item)
+  medical_filter = medical_filter or utils.item_filter({category = "medical"})
+  return medical_filter(item)
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- Атаки на базы: своя подписка и своё состояние в сейве
+----------------------------------------------------------------------------------------------------------------------
+-- bases[id смарта] = {attack = время (таблица), attacker = группировка нападавших, owner = владелец базы в момент
+-- атаки, served = по этой атаке задание уже выдано, given = время последней выдачи на этой базе}
+local bases = {}
+
+-- smart_terrain_on_attack(цель, группировка отряда, id отряда, смарт-источник, владелец цели в момент выхода): запомнить
+-- атаку на базу группировки игрока. Событие идёт на каждый атакующий отряд симуляции - обработчик только сравнивает
+-- строки и пишет одну запись. Ничей смарт (расширение группировки) и «атака» своих не считаются.
+local function on_attack(target_id, faction, squad_id, from_id, owner)
+  if type(target_id) ~= "number" or owner == nil or owner == "none" or owner == faction then
+    return
+  end
+  if owner ~= utils.actor_base_faction() then
+    return
+  end
+  local rec = bases[target_id] or {}
+  rec.attack = now_table()
+  rec.attacker = faction
+  rec.owner = owner
+  rec.served = false
+  bases[target_id] = rec
+  log("attack on the base %s (%s) by %s, squad %s", tostring(target_id), base_title(target_id), tostring(faction),
+    tostring(squad_id))
+end
+
+-- Запись больше не нужна: атака старше окна и пауза базы прошла
+local function stale(rec)
+  local age = seconds_since(rec.attack)
+  local since_given = seconds_since(rec.given)
+  return (age == nil or age > ATTACK_WINDOW) and (since_given == nil or since_given >= BASE_COOLDOWN)
+end
+
+local function save_state(m_data)
+  local out = {}
+  for id, rec in pairs(bases) do
+    if not stale(rec) then
+      out[id] = rec
+    end
+  end
+  m_data[SAVE_KEY] = {bases = out}
+end
+
+local function load_state(m_data)
+  bases = {}
+  local saved = m_data[SAVE_KEY]
+  if type(saved) == "table" and type(saved.bases) == "table" then
+    for id, rec in pairs(saved.bases) do
+      if type(id) == "number" and type(rec) == "table" then
+        bases[id] = rec
+      end
+    end
+  end
+end
+
+-- База годится для выдачи: недавно атакована, когда была нашей, эта атака ещё не дала задания, пауза базы прошла и
+-- база всё ещё наша (владелец известен). Возвращает запись базы или nil.
+local function eligible(base)
+  local rec = base and bases[base]
+  if not rec or rec.served then
+    return nil
+  end
+  local faction = utils.actor_base_faction()
+  if rec.owner ~= faction then
+    return nil
+  end
+  local age = seconds_since(rec.attack)
+  if not age or age > ATTACK_WINDOW then
+    return nil
+  end
+  local since_given = seconds_since(rec.given)
+  if since_given and since_given < BASE_COOLDOWN then
+    return nil
+  end
+  local owner, known = base_owner(base)
+  if not (known and owner == faction) then
+    return nil
+  end
+  return rec
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- Набор и награда
+----------------------------------------------------------------------------------------------------------------------
+-- Варианты, которые можно собрать сейчас: для каждой части варианта в игре есть хотя бы одна секция
+local function open_variants()
+  local has_medkits = #existing(MEDKITS) > 0
+  local has_bandages = #existing(BANDAGES) > 0
+  local out = {}
+  for _, v in ipairs(VARIANTS) do
+    if (not v.medkits or has_medkits) and (not v.bandages or has_bandages) then
+      out[#out + 1] = v
+    end
+  end
+  return out
+end
+
+-- Деньги за набор need = {medkits = n, bandages = m}
+local function money_for(need)
+  local sum = (need.medkits or 0) * cost("medkit") + (need.bandages or 0) * cost("bandage")
+  return math.floor(sum * REWARD.pay + REWARD.bonus + 0.5)
+end
+
+-- Случайный набор: {variant = id, need = {medkits, bandages}} или nil - собрать нечего
+local function pick_need()
+  local list = open_variants()
+  if #list == 0 then
+    return nil
+  end
+  local v = list[math.random(1, #list)]
+  local need = {}
+  if v.medkits then
+    need.medkits = math.random(v.medkits[1], v.medkits[2])
+  end
+  if v.bandages then
+    need.bandages = math.random(v.bandages[1], v.bandages[2])
+  end
+  return {variant = v.id, need = need}
+end
+
+-- Набор одной строкой: «аптечки (любые) x5 и бинты x8»
+local function need_text(task)
+  local need = task.data.need or {}
+  local parts = {}
+  if need.medkits then
+    parts[#parts + 1] = task:text("st_gwd_quests_medicine_need_medkits", need.medkits)
+  end
+  if need.bandages then
+    parts[#parts + 1] = task:text("st_gwd_quests_medicine_need_bandages", need.bandages)
+  end
+  return addons.tasks.join_text(parts)
+end
+
+-- Награда одной строкой (деньги; репутация в текст не входит). {dot = false}: точку ставит строка перевода
+local reward_text = gwd_quests_common.reward_text
+
+----------------------------------------------------------------------------------------------------------------------
+-- Черновик выдачи. До выдачи task.data - черновик: что положили offer_text / on_accept, будет в данных задания.
+--   base - атакованная база выдавшего;  faction - группировка игрока;  attacker - кто нападал;
+--   variant, need - набор;  money - деньги награды.
+----------------------------------------------------------------------------------------------------------------------
+local function prepare(task, npc)
+  local data = task.data
+  local base = npc_base(npc)
+  local rec = eligible(base)
+  if not rec then
+    data.base = nil
+    return false
+  end
+  if data.base ~= base or not data.need then
+    local pick = pick_need()
+    if not pick then
+      data.base = nil
+      return false
+    end
+    data.variant = pick.variant
+    data.need = pick.need
+    data.money = money_for(pick.need)
+  end
+  data.base = base
+  data.faction = utils.actor_base_faction()
+  data.attacker = rec.attacker
+  return true
+end
+
+-- Черновик годится для этого НПС: набор есть, база та же и всё ещё годится, группировка игрока и нападавший прежние.
+-- Иначе в offer_text - prepare: набор той же базы он сохраняет, а группировку и нападавшего (новая атака, смена
+-- группировки) обновляет - по ним текст и сдача (is_staff), провал base_lost. При «Берусь» негодный черновик - отказ
+-- «обстановка изменилась» (gwd_quests_common.accept_draft): НПС назвал другого нападавшего
+local function draft_ok(task, npc)
+  local data = task.data
+  if not (data.need ~= nil and data.base ~= nil and data.base == npc_base(npc)) then
+    return false
+  end
+  local rec = eligible(data.base)
+  return rec ~= nil and data.attacker == rec.attacker and data.faction == utils.actor_base_faction()
+end
+
+-- Черновик, который назвал НПС этой базы (для «Берусь»): набор есть, база его
+local function draft_named(task, npc)
+  local data = task.data
+  return data.need ~= nil and data.base ~= nil and data.base == npc_base(npc)
+end
+
+-- Метка: отряд медика базы, иначе торговца, иначе сама база (оба погибли или упакованы с гарнизоном)
+local function staff_target(task)
+  local data = task.data
+  if not data.base then
+    return nil
+  end
+  return utils.smart_service_squad(data.base, "medic", data.faction)
+    or utils.smart_service_squad(data.base, "trader", data.faction) or data.base
+end
+
+-- НПС принимает сдачу: медик или торговец группировки задания, его отряд стоит на базе задания
+local function is_staff(task, npc)
+  local data = task.data
+  if not (npc and data.base) or character_community(npc) ~= data.faction then
+    return false
+  end
+  local role = utils.npc_faction_role(npc)
+  if role ~= "medic" and role ~= "trader" then
+    return false
+  end
+  return npc_base(npc) == data.base
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- Цели-слоты: аптечки и бинты. Слот, которого нет в наборе, - optional (этап его не ждёт) и hidden (не в описании).
+-- fetch.section - функция: список секций, которые есть в игре (nil - слот пуст, не засчитывается ничего);
+-- accept - accept_medical: засчитываются и забираются при сдаче только свободные медикаменты. Текст - имя слота,
+-- «n/N» база дописывает сама (count > 1).
+----------------------------------------------------------------------------------------------------------------------
+local function slot(key, sections, text_id)
+  local function unused(task)
+    return not (task.data.need and task.data.need[key])
+  end
+  return {
+    id = key,
+    text = text_id,
+    fetch = {
+      section = function(task)
+        if unused(task) then
+          return nil
+        end
+        return existing(sections)
+      end,
+      accept = accept_medical
+    },
+    count = function(task)
+      return task.data.need and task.data.need[key] or 1
+    end,
+    optional = unused,
+    hidden = unused
+  }
+end
+
+local OBJECTIVES = {
+  slot("medkits", MEDKITS, "st_gwd_quests_medicine_obj_medkits"),
+  slot("bandages", BANDAGES, "st_gwd_quests_medicine_obj_bandages"),
+}
+
+----------------------------------------------------------------------------------------------------------------------
+-- Правила НПС. Предлагает медик или торговец группировки игрока на недавно атакованной базе (check видит НПС: база его
+-- отряда). Сдают - медику или торговцу той же базы (функция). Отменяют и объясняют, куда нести, - любой медик или
+-- торговец группировки.
+----------------------------------------------------------------------------------------------------------------------
+local STAFF = {role = {"medic", "trader"}, faction = "actor"}
+local GIVERS = {role = {"medic", "trader"}, faction = "actor", check = function(npc, task)
+  return eligible(npc_base(npc)) ~= nil and #open_variants() > 0
+end}
+
+----------------------------------------------------------------------------------------------------------------------
+-- Описание задания (wiki\doc\addons\lua_api.md, «Задания (квесты)»)
+----------------------------------------------------------------------------------------------------------------------
+local TASK_DEF = {
+  title = function(task)
+    if task.data.base then
+      return task:text("st_gwd_quests_medicine_title", base_title(task.data.base))
+    end
+    return "st_gwd_quests_medicine_name"
+  end,
+  icon = TASK_ICON,
+
+  givers = GIVERS,
+  turn_in = function(npc, task)
+    return is_staff(task, npc)
+  end,
+  turn_in_refuse = STAFF,
+  turn_in_refuse_text = function(task, npc)
+    return task:text("st_gwd_quests_medicine_turn_in_refuse", base_title(task.data.base))
+  end,
+  cancel = STAFF,
+
+  -- метка - медик (торговец) атакованной базы: и пока набор собирается, и «вернитесь»
+  target = staff_target,
+  return_target = staff_target,
+  target_period = TARGET_PERIOD,
+
+  available = function(task)
+    return addons.options.get(OPT_ENABLED) and true or false
+  end,
+
+  offer_text = function(task, npc)
+    if not (draft_ok(task, npc) or prepare(task, npc)) then
+      return nil
+    end
+    return task:text("st_gwd_quests_medicine_job", faction_title(task.data.attacker), need_text(task),
+      addons.tasks.format_time(TIME_LIMIT, {dot = false}), reward_text(task))
+  end,
+
+  -- «Берусь»: только на условиях, которые НПС назвал (gwd_quests_common.accept_draft): названный черновик не годится -
+  -- отказ «обстановка изменилась», следующий разговор предложит новые условия; черновика нет - выбор сейчас, нет
+  -- выбора - свой отказ квеста
+  on_accept = function(task, npc)
+    return gwd_quests_common.accept_draft(task, npc, draft_named, draft_ok, prepare,
+      "st_gwd_quests_medicine_refused")
+  end,
+
+  -- Выдано: атака базы «израсходована» (served), пауза базы - от сейчас. Кодом без черновика - провал no_target
+  on_give = function(task)
+    local data = task.data
+    local rec = data.base and bases[data.base]
+    if rec then
+      rec.served = true
+      rec.given = now_table()
+    end
+    log("given: base %s (%s), attacker %s, variant %s, medkits %s, bandages %s, money %s", tostring(data.base),
+      base_title(data.base), tostring(data.attacker), tostring(data.variant), tostring(data.need and data.need.medkits),
+      tostring(data.need and data.need.bandages), tostring(data.money))
+  end,
+
+  descr = function(task)
+    return task:text("st_gwd_quests_medicine_descr", base_title(task.data.base), faction_title(task.data.attacker),
+      need_text(task), addons.tasks.format_time(task:time_left() or TIME_LIMIT, {dot = false}))
+  end,
+  objectives = OBJECTIVES,
+  ready_descr = function(task)
+    return task:text("st_gwd_quests_medicine_ready", base_title(task.data.base), reward_text(task))
+  end,
+
+  complete_text = "st_gwd_quests_medicine_complete",
+  abandon_reason = "st_gwd_quests_medicine_abandon_reason",
+  abandon_reply = "st_gwd_quests_medicine_abandon_reply",
+
+  time_limit = TIME_LIMIT,
+  fail_if = {faction_changed = true},
+  fail = function(task)
+    local data = task.data
+    if not (data.base and data.need) then
+      return "no_target"
+    end
+    if not alife_object(data.base) then
+      return "base_lost"
+    end
+    local owner, known = base_owner(data.base)
+    if known and owner ~= data.faction then
+      return "base_lost"
+    end
+    return false
+  end,
+  on_fail = function(task, reason)
+    log("failed: %s", tostring(reason))
+    if reason == "no_target" then
+      task:news("st_gwd_quests_medicine_news_no_target")
+    elseif reason == "base_lost" then
+      task:news(task:text("st_gwd_quests_medicine_news_base_lost", base_title(task.data.base)))
+    end
+  end,
+
+  reward = {
+    money = function(task, npc)
+      return task.data.money or 0
+    end,
+    reputation = REWARD.reputation
+  },
+  on_reward = function(task, given, npc)
+    log("reward: money %s, reputation %s", tostring(given.money), tostring(given.reputation))
+  end,
+
+  -- Повторяемое, и после провала или отмены; пауза - по базе (eligible), а не у задания
+  repeatable = true,
+  retry = true
+}
+
+----------------------------------------------------------------------------------------------------------------------
+-- Регистрация и подписки
+----------------------------------------------------------------------------------------------------------------------
+function register(ctx)
+  log("register: version %s", ctx.version)
+  addons.options.register(OPT_TAB, {id = OPT_ENABLED_ID, typ = "check", default = true})
+  if not addons.register_task then
+    utils.warn("[addon:%s] medicine: addons.register_task is missing: update the game", ADDON_ID)
+    return
+  end
+  addons.register_task(TASK_ID, TASK_DEF)
+end
+
+-- Движок зовёт on_game_start у модулей аддона сам, до load_state сейва. Новая партия - записей нет; при загрузке их
+-- вернёт load_state. Своя подписка модуля снимается при addon_reload сама.
+function on_game_start()
+  bases = {}
+  RegisterScriptCallback("smart_terrain_on_attack", on_attack)
+  RegisterScriptCallback("save_state", save_state)
+  RegisterScriptCallback("load_state", load_state)
+end

@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  Строки квеста «Посылка» аддона gwd_quests (русский). Общие строки аддона (вкладка настроек) - в st_gwd_quests.xml,
+  строки каждого квеста - в своём файле st_gwd_quests_<квест>.xml. Движок читает все text\<язык>\*.xml всех слоёв сам.
+  id начинаются с id аддона и квеста (st_gwd_quests_parcel_*, ui_mm_gwd_quests_parcel_*). Те же id должны быть в
+  text\eng\: отката на другой язык нет, без строки игра покажет её id.
+  %s подставляет task:text(id, ...) скрипта gwd_quests_parcel.script (форматирование как у strformat). Срок и оплата
+  подставляются без своей точки (addons.tasks.format_time / reward_text с {dot = false}): точку ставит строка.
+-->
+<string_table>
+    <!-- Квестовый предмет (configs\mod_system_gwd_quests_parcel.ltx: inv_name, description) -->
+    <string id="st_gwd_quests_parcel_item_name">
+        <text>Запечатанная посылка</text>
+    </string>
+    <string id="st_gwd_quests_parcel_item_descr">
+        <text>Небольшой опечатанный кейс для торговца нашей группировки на другой базе. Что внутри - не ваше дело: печать цела, пока посылка у вас. Отдать её можно только получателю.</text>
+    </string>
+
+    <!-- Задание в ПДА (поля title, descr, ready_descr и текст цели) -->
+    <!-- Название квеста: заголовок, пока база не выбрана, и заголовок новостей до выдачи -->
+    <string id="st_gwd_quests_parcel_name">
+        <text>Посылка</text>
+    </string>
+    <!-- Заголовок: %s - база получателя -->
+    <string id="st_gwd_quests_parcel_title">
+        <text>Посылка: %s</text>
+    </string>
+    <!-- Описание: база получателя, её локация, сколько осталось времени -->
+    <string id="st_gwd_quests_parcel_descr">
+        <text>Доставьте запечатанную посылку торговцу нашей группировки на базе «%s» (%s) - он отмечен на карте ПДА. Отдать посылку можно только ему. Осталось времени: %s.</text>
+    </string>
+    <!-- Строка цели под описанием: %s - база получателя -->
+    <string id="st_gwd_quests_parcel_obj">
+        <text>Дойти с посылкой до торговца базы «%s»</text>
+    </string>
+    <!-- Готово к сдаче: база получателя, оплата -->
+    <string id="st_gwd_quests_parcel_ready">
+        <text>Вы у получателя. Отдайте посылку торговцу базы «%s». Оплата: %s.</text>
+    </string>
+    <!-- Подсказка метки на сработавшей засаде: %s - группировка -->
+    <string id="st_gwd_quests_parcel_ambush_hint">
+        <text>Засада: %s</text>
+    </string>
+
+    <!-- Штатные диалоги торговца (offer_text, refuse_text, complete_text, turn_in_refuse_text, abandon_*) -->
+    <!-- Предложение: база получателя, локация, срок, оплата -->
+    <string id="st_gwd_quests_parcel_job">
+        <text>Есть посылка для нашего торговца на базе «%s» (%s). Запечатана - не вскрывай, просто отнеси и отдай лично ему. Сроку тебе %s. Он заплатит %s.</text>
+    </string>
+    <!-- Отказ при «Берусь»: другой нашей базы с торговцем больше нет -->
+    <string id="st_gwd_quests_parcel_refused">
+        <text>Погоди, отправлять уже некуда - с той базой связи нет. Заходи позже.</text>
+    </string>
+    <!-- Сдача: говорит торговец-получатель -->
+    <string id="st_gwd_quests_parcel_complete">
+        <text>Посылка? Печать цела - отлично. Держи оплату, заслужил.</text>
+    </string>
+    <!-- Другой торговец группировки на «Я выполнил задание» (сдать можно только получателю): %s - база получателя -->
+    <string id="st_gwd_quests_parcel_turn_in_refuse">
+        <text>Это не мне. Посылку ждёт торговец на базе «%s» - ему и неси.</text>
+    </string>
+    <string id="st_gwd_quests_parcel_abandon_reason">
+        <text>Не донесу посылку, отказываюсь.</text>
+    </string>
+    <string id="st_gwd_quests_parcel_abandon_reply">
+        <text>Ладно, давай её сюда. Найду другого курьера.</text>
+    </string>
+
+    <!-- Новости ПДА -->
+    <!-- Засада сработала: %s - группировка отряда -->
+    <string id="st_gwd_quests_parcel_news_ambush">
+        <text>Засада! Посылку поджидали: %s. Отбейтесь - получатель доплатит за риск.</text>
+    </string>
+    <!-- Получатель сменился: потерянная база, новая база, её локация -->
+    <string id="st_gwd_quests_parcel_news_rerouted">
+        <text>База «%s» больше не наша. Посылку теперь ждёт торговец базы «%s» (%s) - метка на карте ПДА.</text>
+    </string>
+    <!-- Получатель сменился на более дальнего: срок продлён. %s - сколько теперь осталось -->
+    <string id="st_gwd_quests_parcel_news_time_extended">
+        <text>До нового получателя дальше - срок доставки продлён: осталось %s.</text>
+    </string>
+    <!-- Провал: нашей базы с торговцем не осталось ни на одной локации -->
+    <string id="st_gwd_quests_parcel_news_no_recipient">
+        <text>Ни на одной локации не осталось нашей базы с торговцем, куда можно отнести посылку, - доставка сорвана.</text>
+    </string>
+
+    <!-- Окно настроек, вкладка gwd_quests. Подпись строки - ui_mm_<id опции>, подсказка - ui_mm_<id опции>_hint -->
+    <string id="ui_mm_gwd_quests_parcel_enabled">
+        <text>Предлагать задание «Посылка»</text>
+    </string>
+    <string id="ui_mm_gwd_quests_parcel_enabled_hint">
+        <text>Пример квеста в аддоне: торговец группировки игрока просит отнести запечатанную посылку торговцу на другой базе, обычно на соседней локации. Иногда на маршруте ждёт засада врага - за неё оплата выше. Уже выданное задание не отменяется.</text>
+    </string>
+</string_table>

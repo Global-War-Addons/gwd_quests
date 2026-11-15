@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  Строки квеста «Захват соседней локации» аддона gwd_quests (английский). Те же id, что в
+  text\rus\st_gwd_quests_conquest.xml: отката на другой язык нет, строку, которой нет в текущем языке, игра покажет её id.
+  %s подставляет task:text(id, ...) скрипта gwd_quests_conquest.script.
+-->
+<string_table>
+    <!-- Задание в ПДА (поля title, descr, ready_descr описания задания в gwd_quests_conquest.script) -->
+    <string id="st_gwd_quests_conquest_name">
+        <text>Take the Neighbouring Area</text>
+    </string>
+    <string id="st_gwd_quests_conquest_title">
+        <text>Conquest: %s</text>
+    </string>
+    <string id="st_gwd_quests_conquest_descr">
+        <text>Orders: bring every enemy base in %s under the control of the faction. A base counts once our faction becomes its owner: wipe out the garrison and let our people take the base, or capture it yourself. A counted base stays counted even if the enemy takes it back later. Time left: %s.</text>
+    </string>
+    <string id="st_gwd_quests_conquest_obj">
+        <text>Bases taken</text>
+    </string>
+    <string id="st_gwd_quests_conquest_base_hint">
+        <text>Conquest target: enemy base "%s"</text>
+    </string>
+    <string id="st_gwd_quests_conquest_ready_leader">
+        <text>Every enemy base in %s is taken. Return to the leader of the faction for the reward.</text>
+    </string>
+    <string id="st_gwd_quests_conquest_ready_trader">
+        <text>Every enemy base in %s is taken. Any trader of the faction will pay the reward.</text>
+    </string>
+
+    <!-- Штатные диалоги работ у лидера (нет НПС-лидера - у любого торговца группировки) -->
+    <string id="st_gwd_quests_conquest_job">
+        <text>I have a serious job. The enemy has dug in at %s, they hold %s bases there. Take them all for us, you have a week. We'll give you people: a squad goes with you. Pull it off and you get %s and a good gun.</text>
+    </string>
+    <string id="st_gwd_quests_conquest_refused">
+        <text>Wait... Things have changed: no enemies left nearby. Come back later.</text>
+    </string>
+    <string id="st_gwd_quests_conquest_complete">
+        <text>Great job. The area is ours. Here's your reward - you've earned it.</text>
+    </string>
+    <string id="st_gwd_quests_conquest_abandon_reason">
+        <text>This conquest is too much for me.</text>
+    </string>
+    <string id="st_gwd_quests_conquest_abandon_reply">
+        <text>Pity. Keep the squad - it'll come in handy.</text>
+    </string>
+
+    <!-- Новости квеста (заголовок - st_gwd_quests_conquest_name) -->
+    <string id="st_gwd_quests_conquest_news_squad">
+        <text>The faction gave you a squad, fighters: %s. The squad follows you and stays with you after the task.</text>
+    </string>
+    <string id="st_gwd_quests_conquest_news_squad_kept">
+        <text>The squad you were given earlier is still alive: there will be no new squad.</text>
+    </string>
+    <string id="st_gwd_quests_conquest_news_no_squad">
+        <text>The faction has nobody to spare: no free fighters. The task still stands.</text>
+    </string>
+    <string id="st_gwd_quests_conquest_news_squad_lost">
+        <text>The squad you were given is dead. There will be no other - the task still stands.</text>
+    </string>
+    <string id="st_gwd_quests_conquest_news_base">
+        <text>The base is under the control of the faction. Bases taken: %s of %s.</text>
+    </string>
+    <string id="st_gwd_quests_conquest_news_leader_dead">
+        <text>The leader of the faction is dead. Report the task to any trader of the faction.</text>
+    </string>
+    <string id="st_gwd_quests_conquest_news_no_npc_leader">
+        <text>From now on you can report the task to any trader of the faction.</text>
+    </string>
+    <string id="st_gwd_quests_conquest_news_no_targets">
+        <text>No enemy bases in the neighbouring areas: the task failed.</text>
+    </string>
+
+    <!-- Окно настроек, вкладка gwd_quests -->
+    <string id="ui_mm_gwd_quests_conquest_enabled">
+        <text>Offer the task "Take the Neighbouring Area"</text>
+    </string>
+    <string id="ui_mm_gwd_quests_conquest_enabled_hint">
+        <text>An example of a quest in an addon: the leader of the faction of the player offers to take every enemy base in a neighbouring area and gives a squad to help. If the faction has no living leader (dead, or you are the leader yourself), any of its traders gives the task. A task already given is not cancelled.</text>
+    </string>
+</string_table>

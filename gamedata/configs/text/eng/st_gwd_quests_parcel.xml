@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  Строки квеста «Посылка» аддона gwd_quests (английский). Те же id, что в text\rus\st_gwd_quests_parcel.xml;
+  комментарии к строкам - там. %s подставляет task:text(id, ...) скрипта gwd_quests_parcel.script.
+-->
+<string_table>
+    <string id="st_gwd_quests_parcel_item_name">
+        <text>Sealed Parcel</text>
+    </string>
+    <string id="st_gwd_quests_parcel_item_descr">
+        <text>A small sealed case for the trader of our faction at another base. What is inside is none of your business: the seal stays intact while you carry it. Only the recipient can take it.</text>
+    </string>
+
+    <string id="st_gwd_quests_parcel_name">
+        <text>Parcel</text>
+    </string>
+    <string id="st_gwd_quests_parcel_title">
+        <text>Parcel: %s</text>
+    </string>
+    <string id="st_gwd_quests_parcel_descr">
+        <text>Deliver the sealed parcel to the trader of our faction at the base "%s" (%s) - he is marked on the PDA map. Only he can take the parcel. Time left: %s.</text>
+    </string>
+    <string id="st_gwd_quests_parcel_obj">
+        <text>Bring the parcel to the trader of the base "%s"</text>
+    </string>
+    <string id="st_gwd_quests_parcel_ready">
+        <text>You have reached the recipient. Hand the parcel to the trader of the base "%s". Payment: %s.</text>
+    </string>
+    <string id="st_gwd_quests_parcel_ambush_hint">
+        <text>Ambush: %s</text>
+    </string>
+
+    <string id="st_gwd_quests_parcel_job">
+        <text>I have a parcel for our trader at the base "%s" (%s). It is sealed - do not open it, just take it and hand it to him personally. You have %s. He will pay %s.</text>
+    </string>
+    <string id="st_gwd_quests_parcel_refused">
+        <text>Wait, there is nowhere to send it now - we lost contact with that base. Come back later.</text>
+    </string>
+    <string id="st_gwd_quests_parcel_complete">
+        <text>The parcel? The seal is intact - good. Here is your pay, you earned it.</text>
+    </string>
+    <string id="st_gwd_quests_parcel_turn_in_refuse">
+        <text>That is not for me. The trader at the base "%s" is waiting for the parcel - take it to him.</text>
+    </string>
+    <string id="st_gwd_quests_parcel_abandon_reason">
+        <text>I will not deliver the parcel, I am out.</text>
+    </string>
+    <string id="st_gwd_quests_parcel_abandon_reply">
+        <text>Fine, give it back. I will find another courier.</text>
+    </string>
+
+    <string id="st_gwd_quests_parcel_news_ambush">
+        <text>Ambush! Someone was waiting for the parcel: %s. Fight them off - the recipient will pay extra for the risk.</text>
+    </string>
+    <string id="st_gwd_quests_parcel_news_rerouted">
+        <text>The base "%s" is not ours any more. The trader of the base "%s" (%s) is waiting for the parcel now - see the PDA map.</text>
+    </string>
+    <string id="st_gwd_quests_parcel_news_time_extended">
+        <text>The new recipient is farther away - the delivery time is extended: %s left.</text>
+    </string>
+    <string id="st_gwd_quests_parcel_news_no_recipient">
+        <text>There is no base of ours with a trader left on any level to take the parcel - the delivery has failed.</text>
+    </string>
+
+    <string id="ui_mm_gwd_quests_parcel_enabled">
+        <text>Offer the "Parcel" task</text>
+    </string>
+    <string id="ui_mm_gwd_quests_parcel_enabled_hint">
+        <text>An example of a quest in an addon: a trader of the player's faction asks to carry a sealed parcel to the trader at another base, usually on a neighbouring level. Sometimes an enemy ambush waits on the route - it raises the pay. A task already given is not cancelled.</text>
+    </string>
+</string_table>
