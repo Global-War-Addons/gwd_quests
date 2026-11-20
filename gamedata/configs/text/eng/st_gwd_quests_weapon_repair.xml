@@ -17,7 +17,7 @@
         <text>Repair the weapon: %s</text>
     </string>
     <string id="st_gwd_quests_weapon_repair_descr">
-        <text>%s gave you his weapon - "%s" - and asks you to bring it back fully repaired, at 100%% condition. A mechanic can fix it (he will pay the repair back) or you can do it yourself with repair kits. It must be this very gun, and only he takes it. Time left: %s.</text>
+        <text>%s gave you his weapon - "%s" - and asks you to bring it back fully repaired, at 100%% condition. A mechanic can fix it or you can do it yourself with repair kits - either way he will pay the repair back. It must be this very gun, and only he takes it. Time left: %s.</text>
     </string>
     <string id="st_gwd_quests_weapon_repair_obj_repair">
         <text>Repair "%s": condition %s%% of 100%%</text>
@@ -50,7 +50,7 @@
         <text>stalker</text>
     </string>
     <string id="st_gwd_quests_weapon_repair_job">
-        <text>My gun is falling apart - "%s" is about to jam for good. Take it to a mechanic and have it fixed, I'll make do with a spare meanwhile. I'll pay the repair back and add something for a master's job. You can patch it up yourself with repair kits too, but then I'll pay less. Just bring it back as good as new. You have %s. Pay - %s.</text>
+        <text>My gun is falling apart - "%s" is about to jam for good. Take it to a mechanic and have it fixed, I'll make do with a spare meanwhile. I'll pay the repair back and add something for a master's job. You can patch it up yourself with repair kits too - I'll pay the kits back, but the pay for the work will be a bit less. Just bring it back as good as new. You have %s. Pay - %s.</text>
     </string>
     <string id="st_gwd_quests_weapon_repair_refused">
         <text>Wait, never mind - I've changed my gun. Come back later.</text>
@@ -59,7 +59,7 @@
         <text>Wow, brand new! You can tell a master did it. Here, you've earned it, and the repair is on me too.</text>
     </string>
     <string id="st_gwd_quests_weapon_repair_complete_self">
-        <text>All done? Fine, thanks. Here's for your work.</text>
+        <text>All done? Fine, thanks. Here's for your work and for the repair kits.</text>
     </string>
     <string id="st_gwd_quests_weapon_repair_abandon_reason">
         <text>I can't get it repaired. Take your gun back.</text>
@@ -83,6 +83,6 @@
         <text>Offer the task "Repair the weapon"</text>
     </string>
     <string id="ui_mm_gwd_quests_weapon_repair_enabled_hint">
-        <text>An example quest of an addon: a stalker of your or a friendly faction (not a mechanic, not a leader) gives you his weapon in bad condition - repair it and bring it back at 100% condition. At a mechanic the repair is paid back plus a bonus for a master's job, with repair kits the pay is smaller. Lose the weapon - the task fails and the stalker is no longer your friend. One stalker offers it at most once in 2 game days. A task already given is not cancelled.</text>
+        <text>An example quest of an addon: a stalker of your or a friendly faction (not a mechanic, not a leader) gives you his weapon in bad condition - repair it and bring it back at 100% condition. At a mechanic the repair is paid back plus a bonus for a master's job, with repair kits the kits are paid back and the pay is a bit smaller. Lose the weapon - the task fails and the stalker is no longer your friend. One stalker offers it at most once in 2 game days. A task already given is not cancelled.</text>
     </string>
 </string_table>

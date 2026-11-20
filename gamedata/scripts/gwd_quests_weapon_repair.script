@@ -59,6 +59,9 @@
 --     стоит cost x (1 - состояние)^2 x 1.35 (inventory_upgrades.how_much_repair): на 0.25-0.5 - 0.34..0.76 цены
 --     оружия, без возмещения квест был бы убыточен. Возмещается ровно уплаченное за ЭТО оружие во время задания -
 --     заработать на возмещении нельзя (испортил ствол дороже - больше заплатил, столько же и вернули).
+--     В любом случае сверху - возмещение ремнаборов (KIT, kit_cost): каждая ступень ремонта сам по цене набора за
+--     единицу состояния (оружейный набор у торговца ~2400 за +25%, доводка маслом / растворителем дешевле), всего
+--     не больше роста от состояния при выдаче до 1.0 (kit_gain) - на порче и повторном ремонте не заработать.
 --   - Повтор: одно активное задание (один id), после любого конца - пауза COOLDOWN, у одного НПС - не чаще раза в
 --     NPC_COOLDOWN (от выдачи; история в сейве модуля), потерявший оружие НПС больше не предлагает.
 --
@@ -137,18 +140,29 @@ local PM = {weapons = {"wpn_pm_bas", "wpn_pm"}, ammo_packs = 2}
 -- Награда:
 --   pay, min, max, round - деньги: cost секции оружия x pay, в пределах min..max, округление до round;
 --   master_bonus         - доля base сверху за ремонт у механика (бонус мастера);
---   self_pay             - доля base, если до 100% довёл сам;
+--   self_pay             - доля base, если до 100% довёл сам (ремнаборы возмещаются отдельно - KIT);
 --   item_chance, items   - вероятность одной мелочи к деньгам и из чего она (плюс пачка патронов к этому оружию -
 --                          первый ammo_class); секции, которых нет в игре, пропускаются
 local REWARD = {
-  pay = 0.15,
-  min = 1500,
-  max = 15000,
+  pay = 0.2,
+  min = 2000,
+  max = 20000,
   round = 100,
   master_bonus = 0.5,
-  self_pay = 0.7,
+  self_pay = 0.85,
   item_chance = 0.35,
   items = {"bread", "conserva", "medkit", "bandage"}
+}
+
+-- Возмещение ремнаборов (ремонт сам): цена 1.0 состояния = cost набора x markup / max_uses / repair_add_condition
+-- (configs\misc\items\toolkits.ltx). Ступень ремонта, начатая ниже fine_from, - грубый ремонт оружейным набором
+-- (работает до 0.75; торговцы продают его с наценкой sell_misc 2.5..3 - configs\misc\trade\profiles\misc.ltx), выше -
+-- доводка маслом / растворителем (торговцы их не продают - базовая цена). Нет секции в игре - fallback. Возмещается
+-- не больше 1 - состояние при выдаче за всё задание: испортить и чинить заново ради денег нельзя
+local KIT = {
+  heavy = {section = "itm_gunsmith_toolkit", markup = 2.75, fallback = 9600},
+  fine = {section = "solvent", markup = 1, fallback = 2800},
+  fine_from = 0.74
 }
 
 -- Виды огнестрела (utils.item_kind); нож и прочее - нет
@@ -192,6 +206,53 @@ local money_event = nil
 ----------------------------------------------------------------------------------------------------------------------
 local function round_to(v, step)
   return math.floor(v / step + 0.5) * step
+end
+
+-- Цена 1.0 состояния ремнабором (KIT.heavy / KIT.fine): из секции набора, иначе fallback
+local kit_rates = {}
+local function kit_rate(kit)
+  local rate = kit_rates[kit.section]
+  if rate then
+    return rate
+  end
+  rate = kit.fallback
+  local ini = system_ini()
+  if ini:section_exist(kit.section) then
+    local cost = ini:r_float_ex(kit.section, "cost", 0)
+    local uses = math.max(1, ini:r_float_ex(kit.section, "max_uses", 1))
+    local add = ini:r_float_ex(kit.section, "repair_add_condition", 0)
+    if cost > 0 and add > 0 then
+      rate = cost * kit.markup / uses / add
+    end
+  end
+  kit_rates[kit.section] = rate
+  return rate
+end
+
+-- Во что игроку обошлась ступень ремонта ремнабором from -> to: начата ниже fine_from - оружейный набор, иначе доводка
+local function kit_step_cost(from, to)
+  local kit = from < KIT.fine_from and KIT.heavy or KIT.fine
+  return math.max(0, to - from) * kit_rate(kit)
+end
+
+-- Оценка ремонта ремнаборами from -> to без истории ступеней (сейв до учёта ремнаборов): часть ниже fine_from -
+-- оружейным набором, остальное - доводкой
+local function kit_estimate(from, to)
+  if not from or to <= from then
+    return 0
+  end
+  local split = math.min(to, math.max(from, KIT.fine_from))
+  return kit_step_cost(from, split) + kit_step_cost(split, to)
+end
+
+-- Возмещение ремнаборов за задание (деньги). Сейв до учёта ремнаборов (kit_cost нет), чинил сам - оценка от
+-- состояния при выдаче до 1.0
+local function kit_money(data)
+  local cost = data.kit_cost
+  if cost == nil and data.master == false then
+    cost = kit_estimate(data.cond_start, 1)
+  end
+  return round_to(cost or 0, REWARD.round)
 end
 
 -- Секция оружия годится в квест (или nil): огнестрел с ценой, не квестовое, механик чинит
@@ -400,9 +461,22 @@ local function track(task)
         tostring(p.paid), tostring(data.spent))
       task:news(task:text("st_gwd_quests_weapon_repair_news_master", weapon_name(task), p.paid, npc_name(task)))
     else
+      -- сейв до учёта ремнаборов: прежние ремонты сам (без механика) - оценкой от состояния при выдаче
+      if data.kit_cost == nil then
+        local old = (data.kit_repairs or 0) > 0 and not data.mech_repairs
+        local from = data.cond_start or last
+        data.kit_cost = old and kit_estimate(from, last) or 0
+        data.kit_gain = old and math.max(0, last - from) or 0
+      end
       data.master = false
       data.kit_repairs = (data.kit_repairs or 0) + 1
-      log("repaired by the player: %s %.3f -> %.3f", tostring(data.weapon_id), last, c)
+      -- ремнаборы: возмещается рост состояния, но за всё задание не больше 1 - состояние при выдаче
+      local gain = math.min(c - last, math.max(0, 1 - (data.cond_start or last) - (data.kit_gain or 0)))
+      if gain > 0 then
+        data.kit_gain = (data.kit_gain or 0) + gain
+        data.kit_cost = data.kit_cost + kit_step_cost(last, last + gain)
+      end
+      log("repaired by the player: %s %.3f -> %.3f, kits %.0f", tostring(data.weapon_id), last, c, data.kit_cost)
     end
     pending = nil
   end
@@ -722,6 +796,8 @@ local TASK_DEF = {
     data.cond_start = c
     data.last_cond = c
     data.spent = 0
+    data.kit_cost = 0
+    data.kit_gain = 0
     data.npc_faction = character_community(npc)
     data.unloaded = unload_to_npc(wpn, npc)
     npc:transfer_item(wpn, db.actor)
@@ -818,8 +894,8 @@ local TASK_DEF = {
     if data.returned and se and IsStalker(se) and se:alive() then
       remove_pm(task)
     end
-    log("end: %s, master %s, spent %s, repairs: mechanic %s, self %s", tostring(result), tostring(data.master),
-      tostring(data.spent), tostring(data.mech_repairs), tostring(data.kit_repairs))
+    log("end: %s, master %s, spent %s, kits %s, repairs: mechanic %s, self %s", tostring(result), tostring(data.master),
+      tostring(data.spent), tostring(data.kit_cost), tostring(data.mech_repairs), tostring(data.kit_repairs))
   end,
 
   -- Награда: деньги по тому, как отремонтировано, и мелочь, названная в предложении. Новости база пошлёт сама
@@ -827,7 +903,8 @@ local TASK_DEF = {
     money = function(task)
       local data = task.data
       local base = data.money or 0
-      local spent = data.spent or 0
+      -- возмещение: уплаченное механикам за это оружие и ремнаборы, потраченные на него
+      local spent = (data.spent or 0) + kit_money(data)
       if data.master then
         return base + round_to(base * REWARD.master_bonus, REWARD.round) + spent
       end

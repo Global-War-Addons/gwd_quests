@@ -364,11 +364,14 @@ bought back, picked up — the task goes on. The repair at a mechanic is caught 
 module in the window of the mechanic (`actor_menu.get_mode() == 3`) keeps the charge and on the next check of the task sees
 the condition of THIS id grown to 1.0 — a repair at the mechanic for that money (an upgrade takes money too, but does not
 repair — not counted). An engine without the event — by the difference of `db.actor:money()` between the checks. Growth
-without a charge — a repair kit. Reward: money of 15% of the price of the weapon (1500–15000), sometimes a small item
+without a charge — a repair kit. Reward: money of 20% of the price of the weapon (2000–20000), sometimes a small item
 (bread, canned food, a medkit, a bandage or a box of ammo for this weapon — named in the offer). The last repair to 100%
 done by a mechanic — the reply "Wow, brand new! You can tell a master did it…", +50% master bonus and all the money paid
-to mechanics for THIS weapon during the task back; done by himself — the reply "All done? Fine, thanks…", 70% of the money
-(and the money back if part of the repair was at a mechanic). Turn in and cancel — only at the giver; the cancel — only
+to mechanics for THIS weapon during the task back; done by himself — the reply "All done? Fine, thanks…", 85% of the money
+(and the money back if part of the repair was at a mechanic). Either way the repair kits are paid back too: each growth of
+the condition without a mechanic at the price of a kit per unit of condition (below 0.74 — a gunsmith kit at the trader's
+markup, ~2400 RU for +25%; above — oil / solvent), in total not more than from the condition at the start to 100% — no
+money from breaking and repairing it again. Turn in and cancel — only at the giver; the cancel — only
 with the weapon on the player: it goes back to the NPC. At the turn-in and the cancel the weapon goes to the NPC, the PM
 and its ammo are removed — the NPC fights with his own gun again. Failed: the object of the weapon is gone (released, a
 trader dropped it at the restock, another object under the id) — "Weapon lost", the giver is no longer a friend (his
@@ -808,9 +811,9 @@ the player; a mechanic at the base; a couple of repair kits):
    for N RU", the log `repaired by a mechanic: ... for N, spent N`, the task is "ready". Turn in to the giver — the reply
    "a master did it", money = the pay + 50% + the price of the repair; the weapon is in the hands of the NPC (he loads it himself), his PM
    is gone.
-4. Repair kits (another task): bring it to 100% yourself — the log `repaired by the player`, the reply "All done? Fine,
-   thanks…", 70% of the pay. Mixed: the mechanic, then shoot (the task is active again), finish with a kit — a plain
-   reply, but the repair at the mechanic is paid back.
+4. Repair kits (another task): bring it to 100% yourself — the log `repaired by the player: ... kits N`, the reply "All
+   done? Fine, thanks…", 85% of the pay plus the kits paid back. Mixed: the mechanic, then shoot (the task is active
+   again), finish with a kit — a plain reply, but the repair at the mechanic and the kits are paid back.
 5. Drop the weapon — the line "lying on the ground", the mark on the weapon; pick it up — the mark is gone. Put it into a
    box / stash, sell it to a trader — the mark is on them ("in a stash", "with <name>"); buy it back — the task goes on.
    "I want to abandon" — only with the weapon on the player (it goes to the NPC, the PM vanishes).
