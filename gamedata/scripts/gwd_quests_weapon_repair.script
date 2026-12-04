@@ -969,7 +969,7 @@ function register(ctx)
   log("register: version %s", ctx.version)
 
   -- Опция: подпись - строка ui_mm_<id опции>, подсказка - ui_mm_<id опции>_hint (st_gwd_quests_weapon_repair.xml)
-  addons.options.register(OPT_TAB, {id = OPT_ENABLED_ID, typ = "check", default = true})
+  gwd_quests_common.register_check(OPT_TAB, {id = OPT_ENABLED_ID, typ = "check", default = true})
 
   if not addons.register_task then
     utils.warn("[addon:%s] weapon_repair: addons.register_task is missing: update the game", ADDON_ID)

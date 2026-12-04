@@ -161,4 +161,6 @@ function on_load(ctx)
       utils.warn("[addon:%s] quest module %s has no register(ctx): the quest is skipped", ADDON_ID, name)
     end
   end
+  -- The checkboxes of the quests collected by register_check: in pairs, two columns of the tab
+  gwd_quests_common.flush_checks()
 end

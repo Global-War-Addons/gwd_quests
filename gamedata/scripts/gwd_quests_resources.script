@@ -459,7 +459,7 @@ function register(ctx)
   log("register: version %s", ctx.version)
 
   -- Опция: подпись - строка ui_mm_<id опции>, подсказка - ui_mm_<id опции>_hint (st_gwd_quests_resources.xml)
-  addons.options.register(OPT_TAB, {id = OPT_ENABLED_ID, typ = "check", default = true})
+  gwd_quests_common.register_check(OPT_TAB, {id = OPT_ENABLED_ID, typ = "check", default = true})
 
   -- Старая игра без API заданий: квест не регистрируем, в логе - почему
   if not addons.register_task then

@@ -516,7 +516,7 @@ local TASK_DEF = {
 ----------------------------------------------------------------------------------------------------------------------
 function register(ctx)
   log("register: version %s", ctx.version)
-  addons.options.register(OPT_TAB, {id = OPT_ENABLED_ID, typ = "check", default = true})
+  gwd_quests_common.register_check(OPT_TAB, {id = OPT_ENABLED_ID, typ = "check", default = true})
   if not addons.register_task then
     utils.warn("[addon:%s] medicine: addons.register_task is missing: update the game", ADDON_ID)
     return

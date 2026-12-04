@@ -317,3 +317,29 @@ end
 function reward_text(task)
   return addons.tasks.reward_text(nil, task, {dot = false})
 end
+
+----------------------------------------------------------------------------------------------------------------------
+-- The checkboxes "offer the quest" of the quests go to the tab in two columns: a quest module puts its descriptor
+-- here (during on_load, from its register(ctx)), gwd_quests_main.on_load registers them in pairs after all the quests
+-- (addons.options.register with an array of two descriptors - two columns of one row). Odd one out - a row alone.
+----------------------------------------------------------------------------------------------------------------------
+local pending_checks = {}
+
+function register_check(tab, desc)
+  pending_checks[#pending_checks + 1] = {tab = tab, desc = desc}
+end
+
+function flush_checks()
+  local i = 1
+  while i <= #pending_checks do
+    local a, b = pending_checks[i], pending_checks[i + 1]
+    if b and b.tab == a.tab then
+      addons.options.register(a.tab, {a.desc, b.desc})
+      i = i + 2
+    else
+      addons.options.register(a.tab, a.desc)
+      i = i + 1
+    end
+  end
+  pending_checks = {}
+end
