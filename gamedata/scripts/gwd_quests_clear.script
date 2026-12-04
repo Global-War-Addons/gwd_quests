@@ -369,6 +369,8 @@ local TASK_DEF = {
   -- торговцев группировки <группировка>_sim_squad_trader на любой локации), выдавший торговец не в приоритете.
   givers = TRADERS,
   return_target = "nearest_any",
+  -- The turn-in has no item handover and no special logic (on_turn_in only logs), so it may be done remotely
+  remote_ok = true,
 
   -- Реплики штатных диалогов: предложение (функция - в ней числа выдачи), сдача и отмена (id строк).
   -- Предложение читает черновик task.data, который только что приготовил available (prepare): локация, число баз и

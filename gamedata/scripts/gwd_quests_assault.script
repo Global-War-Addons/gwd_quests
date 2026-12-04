@@ -413,6 +413,8 @@ local TASK_DEF = {
   givers = GIVERS,
   turn_in = false,
   cancel = "giver",
+  -- No turn-in at all (turn_in = false) and no item handover: safe to close remotely
+  remote_ok = true,
   abandon_reason = "st_gwd_quests_assault_abandon_reason",
   abandon_reply = "st_gwd_quests_assault_abandon_reply",
 

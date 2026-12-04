@@ -477,6 +477,7 @@ gwd_quests\
   objectives it checks itself: `smarts`, `reach`, `fetch`), checks the time limit, gives the reward. The quests have no
   sections in `misc\task_manager.ltx`, no own functors, conditions, timers or `save_state` / `load_state` (except "Medicine", "Artefact", "Weapon parts", "Assault support", "Hunting together" and "Wounded at the point": the attack records, the trader pause and the gives by NPC, commander and squad); the DLTX
   patches are only the sections of the quest items ("Supplies", "Parcel").
+- **`remote_ok = true`** — a field of the task table: the task may be turned in remotely (without going to the NPC). Set only for the quests without an item handover and special turn-in logic: "The Hunt", "Hunting together", "Clearing enemy bases", "Assault support", "Take the Neighbouring Area", "Base Defence".
 - **Issue data** — `task.data` (targets, picked artefacts, the result of "The Leader's Head" and so on): the base saves
   it with the task in `m_data.gw_tasks` (the actor state). There too — what the base keeps itself: the stage, the
   progress, the counted smarts of `smarts` objectives, quest items, held squads. Time — `task:mark_time` /

@@ -569,6 +569,8 @@ local TASK_DEF = {
   -- Выполнено - сразу, без сдачи: награда по рации (отряд рядом, но гоняться за ним после боя незачем)
   turn_in = false,
   cancel = squad_member,
+  -- No turn-in at all (turn_in = false) and no item handover: safe to close remotely
+  remote_ok = true,
 
   -- Одно задание: база не предлагает уже взятое. Повтор - после любого исхода; перерыв - у отряда (LIMITS)
   repeatable = true,

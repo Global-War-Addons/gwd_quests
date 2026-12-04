@@ -274,6 +274,8 @@ local HUNT = {
   -- По умолчанию ("nearest") API сначала берёт выдавшего торговца, если он жив, - квесту нужен именно ближайший:
   -- сдать можно любому торговцу группировки. Кого API выбрало, видно через task:return_target().
   return_target = "nearest_any",
+  -- The turn-in has no item handover and no special logic (on_turn_in only logs), so it may be done remotely
+  remote_ok = true,
 
   -- Разовость. repeatable = false (по умолчанию): после успешной сдачи задание больше не предлагается никогда (это
   -- помнит история задания в сейве). После провала или отмены его можно взять снова: retry не задан (true).

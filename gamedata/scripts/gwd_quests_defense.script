@@ -474,6 +474,8 @@ local TASK_DEF = {
   turn_in = TRADERS,
   cancel = GIVERS,
   return_target = "nearest_any",
+  -- The turn-in has no item handover and no special logic (on_turn_in only logs), so it may be done remotely
+  remote_ok = true,
 
   -- Разовость: после успешной сдачи - больше никогда (repeatable = false, по умолчанию); после провала или отмены -
   -- снова (retry не задан: true).

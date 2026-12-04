@@ -437,6 +437,8 @@ local TASK_DEF = {
   -- локации (взял у лидера, а лидера не стало - на ближайшем торговце). Куда она стоит сейчас, видно через
   -- task:return_target().
   turn_in = NPC_RULE,
+  -- The turn-in has no item handover and no special logic, so it may be done remotely
+  remote_ok = true,
 
   -- Предлагать, только если опция включена и у соседей есть вражеские базы. available база зовёт, когда открывается
   -- список работ НПС, уже подходящего под givers (лидер группировки игрока), и ещё раз при «Берусь» - держим его
