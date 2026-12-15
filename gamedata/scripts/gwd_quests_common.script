@@ -319,9 +319,8 @@ function reward_text(task)
 end
 
 ----------------------------------------------------------------------------------------------------------------------
--- The checkboxes "offer the quest" of the quests go to the tab in two columns: a quest module puts its descriptor
--- here (during on_load, from its register(ctx)), gwd_quests_main.on_load registers them in pairs after all the quests
--- (addons.options.register with an array of two descriptors - two columns of one row). Odd one out - a row alone.
+-- Quest modules collect their checkboxes during on_load; the main module registers them
+-- in pairs through the options API. The kit supplies the shared column widths and captions.
 ----------------------------------------------------------------------------------------------------------------------
 local pending_checks = {}
 

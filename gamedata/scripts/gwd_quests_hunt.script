@@ -391,9 +391,18 @@ function register(ctx)
   -- хранятся в axr_options.ltx, секция [gwd_quests] (владелец - этот аддон). Строки опции: подпись - ui_mm_<id>,
   -- подсказка - ui_mm_<id>_hint (обе строки обязательны, иначе игрок увидит id). check хранится ключом enable_<id>,
   -- track - ключом <id>: enable_gwd_quests_hunt_enabled, gwd_quests_hunt_kills.
-  addons.options.register(OPT_TAB, {id = "gwd_quests_hunt_enabled", typ = "check", default = true})
-  addons.options.register(OPT_TAB,
-    {id = "gwd_quests_hunt_kills", typ = "track", default = DEFAULT_KILLS, min = 1, max = 10, value_display = true})
+  gwd_quests_common.register_check(OPT_TAB, {id = "gwd_quests_hunt_enabled", typ = "check", default = true})
+  -- The lone slider stays within the first column; its caption is above the bar.
+  addons.options.register(OPT_TAB, {
+    id = "gwd_quests_hunt_kills", typ = "track", default = DEFAULT_KILLS,
+    min = 1, max = 10, value_display = true, label_tag = "cap_check_2_axr",
+    geometry = {
+      self = {x = 45, y = 24, width = 252}, ws_self = {x = 45, y = 24, width = 252},
+      label = {x = 45, y = 0, width = 282}, ws_label = {x = 45, y = 0, width = 282},
+      value = {x = 300, y = 24, width = 30}, ws_value = {x = 300, y = 24, width = 30},
+      container = {height = 52}, ws_container = {height = 52}
+    }
+  })
 
   -- Старая версия игры без API квестов: задание не регистрируем, а пишем в лог, почему (остальное аддона работает)
   if not addons.register_task then
