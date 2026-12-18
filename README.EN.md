@@ -52,14 +52,14 @@ objective with progress and a mark on the squad (`objectives`), counting kills b
 (`update_period`, `update_when = "active"`), the time limit and an own fail condition (`time_limit`, `fail`).
 
 **"Go to a trader for new quests"** (the intro) — given by itself at the start of a new game in the normal mode (not the meat grinder, not
-the survival, not "The Last Line" `vs_*`, not the empty Zone; not given when a save is loaded nor after `addon_reload` in an old save), once per game: "Go to
+the survival, not "The Last Line" `vs_*`, not the empty Zone; not given when loading a save without a pending search or after `addon_reload` in an old save), once per game: "Go to
 any trader of our faction for new jobs". The mark is on the nearest trader of the faction (online or a trader squad on
 any level). It is done by asking "Any jobs?" at a trader of the own faction; no reward, no turn-in. Time limit — 14
 game days, then the task is removed quietly: no "Task failed", no penalty. Shows `auto_give.on_start` with an
-`available` condition (the game mode: `gw_game_modes.special()`, the sector `gw_game_state.get("sector")`; a new game —
-no `load_state` came), an objective marked at `task:return_target()` (the `turn_in` rule only finds the nearest trader),
+`available` condition (the game mode: `gw_game_modes.special()`, the sector `gw_game_state.get("sector")`; a new game or a pending trader search), an objective marked at `task:return_target()` (the `turn_in` rule only finds the nearest trader),
 the bus event `actor_on_job_request` and `addons.tasks.npc_matches`, `task:complete()` without a turn-in, the quiet
 removal by the time limit (`time_limit_action = "remove"`).
+If the trader has not spawned yet, the addon retries every two seconds. A saved game resumes a pending search. The deadline starts when the task is issued.
 
 **"Clearing enemy bases"** — a task of any trader of the player's faction (the standard dialog "Got any work?"): clear
 the enemy bases on the current level, or, if there are none, on the nearest one by the transitions (no enemy bases
@@ -551,9 +551,9 @@ Common (12.38):
 
 "Go to a trader for new quests" (12.53, a new game):
 
-1. A new game in the normal mode — in the first seconds the task "Go to a trader for new quests", the mark on the nearest trader of the
+1. A new game in the normal mode — once a trader spawns, the task "Go to a trader for new quests", the mark on the nearest trader of the
    faction, "Time left: 14 d. …" (one dot). The meat grinder, the survival, "The Last Line", the empty Zone, a loaded
-   save without this task — not given.
+   save without a pending search — not given.
 2. "Any jobs?" at a trader of another faction, a fighter, a medic — the task goes on; at a trader of the own faction —
    at once "Task completed", no reward, the jobs list has the tasks of the addon. Not given again (after a load too).
 3. Skip > 14 days — the task disappears from the PDA without the news "Task failed"; the log has `the time is out -

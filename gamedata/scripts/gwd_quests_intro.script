@@ -12,7 +12,7 @@
 --
 -- Как это сделано. Одна таблица def для addons.register_task (вики wiki\doc\addons\howto\quests.md):
 --   - выдача - auto_give.on_start (база пробует выдать на первом апдейте актора и дальше, пока задание ни разу не
---     выдавалось), условие - available: опция включена, обычный режим (normal_mode), новая игра (new_game);
+--     выдавалось), условие - available: опция включена, обычный режим (normal_mode), новая игра и доступная цель;
 --   - метка - цель с target = task:return_target(): база ищет ближайшего, кто «принимает сдачу» по правилу turn_in
 --     (торговцы группировки), и на онлайн-НПС, и на отрядах на других локациях. Сдачи как таковой нет: задание никогда
 --     не становится «готово к сдаче», правило turn_in нужно только для поиска метки; отмены нет (cancel = false);
@@ -47,10 +47,8 @@ local OPT_ENABLED = OPT_TAB .. ":" .. OPT_ENABLED_ID
 -- Срок: 14 игровых дней от выдачи (игровые секунды)
 local TIME_LIMIT = 14 * 24 * 60 * 60
 
--- Как часто (мс реального времени) база пробует выдать задание, пока оно ни разу не выдано. В новой игре задание
--- выдаётся на первой попытке после инициализации симуляции; в сейве, где выдавать его не нужно (load_state был), -
--- available дёшево отвечает false, и чаще раза в 10 с спрашивать незачем.
-local GIVE_PERIOD_MS = 10000
+-- Симуляция может запуститься раньше, чем появится первый торговец.
+local GIVE_PERIOD_MS = 2000
 
 -- Сектор (режим) новой игры, в котором задание выдаётся: gw_game_state "sector" - "default" (обычная игра), а не
 -- "empty" (пустая Зона: торговцев нет), "gw_survival" (выживание) или "vs_<группировка>" («Последний рубеж»).
@@ -66,9 +64,9 @@ local TASK_ICON = "ui_inGame2_PD_Torgovets_informatsiey"
 local TRADERS = {role = "trader", faction = "actor"}
 
 ----------------------------------------------------------------------------------------------------------------------
--- Состояние модуля (не сохраняется): был ли в этой партии загружен сейв. Новая игра load_state не вызывает - флаг
--- остаётся false. Сохранять флаг не нужно: каждая загрузка сейва сама ставит его заново.
-----------------------------------------------------------------------------------------------------------------------
+-- Сохраняем только ожидание торговца. После выдачи историю ведёт база заданий.
+local WAIT_KEY = TASK_ID .. "_waiting"
+local waiting = false
 local loaded_save = false
 
 local function log(fmt, ...)
@@ -94,14 +92,24 @@ local function normal_mode()
   return sector == nil or sector == NORMAL_SECTOR
 end
 
--- Новая игра: в этой партии не загружался сейв (load_state не приходил). Сейв, где задание уже выдано или закрыто,
--- база и так не выдаёт снова (история задания в сейве); этот флаг нужен для сейва, начатого без аддона или без этого
--- квеста: вступление в середине игры не к месту.
-local function new_game()
-  return not loaded_save
+-- До выдачи task:return_target() недоступен. Проверяем те же два источника,
+-- что и turn_in_candidates в gw_tasks. Саму цель выбирает база в момент выдачи.
+local function has_trader(task)
+  for _, id in ipairs(db.OnlineStalkers or {}) do
+    local st = id ~= 0 and db.storage[id]
+    local npc = st and st.object
+    if npc and npc:alive() and addons.tasks.npc_matches(npc, TRADERS, task) and alife_object(id) then
+      return true
+    end
+  end
+  for _, id in ipairs(addons.squads.list(TRADERS.faction, TRADERS.role)) do
+    if alife_object(id) then
+      return true
+    end
+  end
+  return false
 end
 
-----------------------------------------------------------------------------------------------------------------------
 -- 2. Задание
 ----------------------------------------------------------------------------------------------------------------------
 
@@ -145,17 +153,24 @@ local TASK_DEF = {
   -- (база не выдаёт его и до инициализации симуляции). Выдаётся, только если available() вернул true.
   auto_give = {on_start = true, period = GIVE_PERIOD_MS},
   available = function(task)
-    if not addons.options.get(OPT_ENABLED) then
+    if (loaded_save and not waiting) or not addons.options.get(OPT_ENABLED) or not normal_mode() then
       return false
     end
-    return normal_mode() and new_game()
+    if has_trader(task) then
+      return true
+    end
+    if not waiting then
+      log("waiting for a trader of the actor faction")
+      waiting = true
+    end
+    return false
   end,
   -- Один раз за игру: repeatable = false - после выполнения не выдаётся; retry = false - после снятия по сроку тоже
   repeatable = false,
   retry = false,
 
-  -- Новость «новое задание» шлёт база. Здесь - только лог.
   on_give = function(task)
+    waiting = false
     log("given: the nearest trader of the faction %s", tostring(nearest_trader(task)))
   end,
 
@@ -190,9 +205,13 @@ local TASK_DEF = {
 -- 3. Регистрация (зовёт on_load точки входа gwd_quests_main) и подписка на загрузку сейва
 ----------------------------------------------------------------------------------------------------------------------
 
--- load_state: идёт загрузка сейва (в новой игре база его не шлёт) - эта партия не новая
+local function on_save_state(m_data)
+  m_data[WAIT_KEY] = waiting or nil
+end
+
 local function on_load_state(m_data)
   loaded_save = true
+  waiting = m_data[WAIT_KEY] == true
 end
 
 -- Движок зовёт on_game_start у всех модулей аддона при старте и при загрузке партии, после модулей базы и до загрузки
@@ -201,7 +220,9 @@ end
 -- состояние в сейве): актор уже есть - партия не новая, вступление посреди игры не выдаётся. При настоящем старте и
 -- загрузке on_game_start идёт до спавна актора (db.actor = nil)
 function on_game_start()
+  waiting = false
   loaded_save = db.actor ~= nil
+  RegisterScriptCallback("save_state", on_save_state)
   RegisterScriptCallback("load_state", on_load_state)
 end
 
