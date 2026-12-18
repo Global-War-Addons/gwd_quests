@@ -1,16 +1,16 @@
 Русский: [README.md](README.md)
 
+<img src="https://raw.githubusercontent.com/Global-War-Addons/gwd_quests/main/catalog/icon.png" width="112" align="right" alt="Quests">
+
 # gwd_quests — Quests
 
-A GlobalWar addon: **sample quests in an addon**. It shows authors how to add their own tasks to the game without
-copying or editing the base files — only Lua scripts, strings and (for a quest item) one DLTX patch. Every quest is one
-Lua table for `addons.register_task` (the quest API of addons) in its own module, with its own strings; the code is
-commented in detail (in Russian: what and why).
+**Global-War-Dev** · [Player guide](https://github.com/Global-War-Addons/gwd_quests/blob/main/catalog/description.en.md) · [Latest release](https://github.com/Global-War-Addons/gwd_quests/releases/latest)
 
-API reference: "[How to: tasks (quests)](https://gitlab.com/great-war/wiki/-/tree/master/doc/addons/howto/quests.md)"
-(`wiki\doc\addons\howto\quests.md` in the workspace) and the section "Задания (квесты)" of the
-"[Lua API of addons](https://gitlab.com/great-war/wiki/-/tree/master/doc/addons/lua_api.md#задания-квесты)" (both in
-Russian).
+In the launcher, open **Addons → Catalog**, or download `gwd_quests-<version>.zip` and install it from **Addons → Installed**.
+
+18 quests for GlobalWar, including base defence, joint hunts, supply runs and rescue missions. Ask your faction’s traders, leaders and squad members for work. The PDA tracks your objectives and your progress carries over between saves.
+
+Each quest also serves as a worked example for addon authors. Its Lua module registers a task with `addons.register_task` and uses its own localisation strings. [Quest guide](https://globalwarmod.github.io/gw-site/en/wiki/addons/howto/quests/) · [Lua API for quests](https://globalwarmod.github.io/gw-site/en/wiki/addons/lua_api/#quests)
 
 ## Quests
 
@@ -825,9 +825,8 @@ the player; a mechanic at the base; a couple of repair kits):
 
 ## Reference
 
-GlobalWar wiki (`wiki\doc\` in the workspace, [gitlab.com/great-war/wiki](https://gitlab.com/great-war/wiki/-/tree/master/doc/addons), in Russian):
-[how to: tasks (quests)](https://gitlab.com/great-war/wiki/-/tree/master/doc/addons/howto/quests.md),
-[the Lua API of addons, "Задания (квесты)"](https://gitlab.com/great-war/wiki/-/tree/master/doc/addons/lua_api.md#задания-квесты),
-[the entry point](https://gitlab.com/great-war/wiki/-/tree/master/doc/addons/lua.md),
-[options](https://gitlab.com/great-war/wiki/-/tree/master/doc/addons/howto/ui.md),
-[DLTX patches](https://gitlab.com/great-war/wiki/-/tree/master/doc/addons/patches.md).
+- [Quest guide](https://globalwarmod.github.io/gw-site/en/wiki/addons/howto/quests/)
+- [Lua API for quests](https://globalwarmod.github.io/gw-site/en/wiki/addons/lua_api/#quests)
+- [Entry point](https://globalwarmod.github.io/gw-site/en/wiki/addons/lua/)
+- [Options](https://globalwarmod.github.io/gw-site/en/wiki/addons/howto/ui/)
+- [DLTX patches](https://globalwarmod.github.io/gw-site/en/wiki/addons/patches/)

@@ -1,9 +1,6 @@
-Sample quests in an addon: how to add your own tasks to GlobalWar without copying or editing the game files. Every
-quest is one Lua table for the quest API of addons (`addons.register_task`) in its own script, with its own strings;
-the code is commented in detail for addon authors.
+18 quests for GlobalWar, including base defence, joint hunts, supply runs and rescue missions. Ask your faction’s traders, leaders and squad members for work. The PDA tracks your objectives and your progress carries over between saves.
 
-- **"Go to a trader for new quests".** The intro: at the start of a new game (the normal mode) — go to any trader of your faction for jobs.
-  Done by asking a trader "Any jobs?", no reward; removed without a fail after 14 days.
+- **“Go to a trader for new quests”.** In a new game in normal mode, this quest starts once your faction has a trader. Ask any trader in your faction “Any jobs?” to complete it. There is no reward. After 14 days the quest expires without a penalty.
 - **"The Hunt".** Any trader of your faction: kill N members of the nearest hostile squad within one game day. Turn it
   in to any trader of the faction: 10000 and 3 medkits. One time only.
 - **"Clearing enemy bases".** From a trader of your faction, once per game: clear the enemy bases on the current or
