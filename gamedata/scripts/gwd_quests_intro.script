@@ -94,11 +94,15 @@ end
 
 -- До выдачи task:return_target() недоступен. Проверяем те же два источника,
 -- что и turn_in_candidates в gw_tasks. Саму цель выбирает база в момент выдачи.
-local function has_trader(task)
+local function has_trader()
+  -- У правила TRADERS только два условия. Сначала отсеиваем чужую группировку, затем узнаём роль.
+  -- В OnlineStalkers попадают только сталкеры (db.add_obj). Группировку игрока читаем заново при каждом опросе.
+  local faction = utils.actor_base_faction()
   for _, id in ipairs(db.OnlineStalkers or {}) do
     local st = id ~= 0 and db.storage[id]
     local npc = st and st.object
-    if npc and npc:alive() and addons.tasks.npc_matches(npc, TRADERS, task) and alife_object(id) then
+    if npc and npc:alive() and npc:character_community() == faction and
+      addons.tasks.npc_role(npc) == TRADERS.role and alife_object(id) then
       return true
     end
   end
@@ -152,11 +156,11 @@ local TASK_DEF = {
   -- Когда. Авто-выдача при старте: на первом апдейте актора и дальше раз в period мс, пока задание ни разу не выдано
   -- (база не выдаёт его и до инициализации симуляции). Выдаётся, только если available() вернул true.
   auto_give = {on_start = true, period = GIVE_PERIOD_MS},
-  available = function(task)
+  available = function()
     if (loaded_save and not waiting) or not addons.options.get(OPT_ENABLED) or not normal_mode() then
       return false
     end
-    if has_trader(task) then
+    if has_trader() then
       return true
     end
     if not waiting then
