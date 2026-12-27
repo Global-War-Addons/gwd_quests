@@ -1,6 +1,6 @@
 Русский: [README.md](README.md)
 
-<img src="https://raw.githubusercontent.com/Global-War-Addons/gwd_quests/main/catalog/icon.png" width="112" align="right" alt="Quests">
+<img src="https://raw.githubusercontent.com/Global-War-Addons/gwd_quests/main/catalog/icon.webp" width="112" align="right" alt="Quests">
 
 # gwd_quests — Quests
 
